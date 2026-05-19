@@ -15,6 +15,7 @@ M3U8 视频流下载器，从浏览器嗅探到本地下载转码，一站式完
 | Room | 2.6.1 | 本地数据库 |
 | DataStore | 1.1.1 | 配置持久化 |
 | OkHttp | 4.12.0 | HTTP 客户端 |
+| Coil | 2.6.0 | 图片加载（浏览器 Favicon） |
 | FFmpeg-kit | 6.0-2.LTS | 视频转码 |
 | Coroutines + Flow | 1.8.1 | 异步和响应式 |
 | WindowSizeClass | — | 响应式布局 |
@@ -40,9 +41,9 @@ M3U8 视频流下载器，从浏览器嗅探到本地下载转码，一站式完
 app/src/main/java/com/catcatch/
 ├── CatCatchApp.kt           # Application 入口，Hilt 容器 + 通知渠道
 ├── data/
-│   ├── local/               # Room 数据库、DAO、DataStore 配置
+│   ├── local/               # Room 数据库、DAO、DataStore 配置、书签实体
 │   ├── remote/              # M3U8 解析器（编码检测、递归、加密）
-│   └── repository/          # 业务数据仓库
+│   └── repository/          # 业务数据仓库（下载、设置）
 ├── di/                      # Hilt 依赖注入模块
 ├── domain/model/            # 领域模型（DownloadTask, Segment, M3U8Data）
 ├── service/
@@ -50,9 +51,10 @@ app/src/main/java/com/catcatch/
 │   ├── SegmentDownloader.kt # 单分片下载，断点续传，AES 解密
 │   └── FFmpegConverter.kt   # 三后端转码，手写 muxer，SPS/PPS 提取
 ├── ui/
+│   ├── browser/             # 内置浏览器（WebView、嗅探、书签、标签管理）
 │   ├── home/                # 添加任务页 + ViewModel
 │   ├── download/            # 下载管理页（多选、批量操作）
-│   ├── settings/            # 设置页
+│   ├── settings/            # 设置页 + ViewModel
 │   ├── task/                # 任务卡片组件
 │   ├── navigation/          # 响应式导航（底部栏/侧边栏）
 │   ├── components/          # 共享 UI 组件
@@ -528,6 +530,9 @@ HomeViewModel.init 延迟 100ms 后读取 pendingDeepLink
 │  ├─────────────────────────────┤│
 │  │ 🔇 静默添加模式              ││ ← 开启/关闭开关
 │  │    Deep Link 自动添加任务    ││
+│  ├─────────────────────────────┤│
+│  │ 🔒 SSL 严格模式              ││ ← 开启/关闭开关（默认关闭）
+│  │    忽略 SSL 证书错误         ││
 │  └─────────────────────────────┘│
 │                                 │
 │  外观                            │
@@ -561,6 +566,7 @@ HomeViewModel.init 延迟 100ms 后读取 pendingDeepLink
 | 每任务并发分片数 | 4/8/16/32 | 单任务内分片并发下载数 |
 | 转码模式 | FFmpeg-kit/自动/系统原生 | FFmpeg-kit 速度最快，系统原生时长精度更高 |
 | 静默添加模式 | 开/关 | 开启后 Deep Link 直接添加任务跳过确认 |
+| SSL 严格模式 | 开/关 | 默认关闭，开启后严格校验证书（部分网站可能无法访问） |
 | 深色模式 | 跟随系统/浅色/深色 | Material 3 动态主题 |
 
 ---
@@ -608,7 +614,7 @@ App 根据屏幕方向和宽度自动切换导航方式。
 │ [N] 🏠 ☆ [    URL 输入框    ✈/⟳] ← → │  ← 地址栏
 ├──────────────────────────────────────┤
 │                                      │
-│  新标签页：欢迎界面                  │
+│  新标签页：书签 Grid 4 列展示        │
 │  浏览模式：WebView                   │
 │                               [📥]  │  ← 悬浮嗅探按钮
 ├──────────────────────────────────────┤
@@ -619,35 +625,44 @@ App 根据屏幕方向和宽度自动切换导航方式。
 ### 核心功能
 
 1. **多标签页管理**
-   - 新建、关闭、切换标签页
+   - 新建、关闭、关闭全部、切换标签页
    - 标签管理器（侧边栏覆盖，动画效果）
-   - 标签计数显示
+   - 标签页持久化到 DataStore JSON，App 重启后恢复
 
-2. **三个状态模式**
-   - `NEW_TAB`：新标签页（欢迎界面）
+2. **两种状态模式**
+   - `NEW_TAB`：新标签页（书签 Grid 4 列展示 + Favicon）
    - `BROWSING`：网页浏览（WebView + 地址栏）
-   - `TAB_MANAGER`：标签管理器（侧边栏覆盖）
 
 3. **地址栏设计**
    - `[N]` 标签管理按钮（带黑色边框）
    - `🏠` 主页按钮
-   - `☆` 收藏按钮（五角星，点击后为黑色）
+   - `☆` 书签按钮（五角星）
    - `[URL 输入框 + ✈/⟳]` 输入框 + 发送/刷新按钮
    - `← →` 后退/前进按钮
 
-4. **M3U8 嗅探**
+4. **M3U8 嗅探（5 种模式）**
    - 两层嗅探引擎：
      - Kotlin 层：`shouldInterceptRequest()` 拦截原生网络请求
-     - JS 层：注入 `sniffer.js` 拦截 XHR/fetch、DOM 监听
-   - 深度扫描：扫描 HTML、script 标签、video 元素、window 对象
-   - 嗅探结果面板：显示链接列表，一键添加下载任务
+     - JS 层：注入 `sniffer.js` 拦截 XHR/fetch、DOM 监听、深度扫描
+   - 5 种嗅探模式：AUTO（全部）、NETWORK（仅网络拦截）、DOM（仅 DOM 监听）、DEEP_SCAN（深度扫描）、DISGUISE（伪装模式）
+   - 按域名持久化嗅探模式绑定到书签，进入网站时自动应用
+   - 嗅探结果面板：链接卡片（文件名、来源标签、时长、大小估算、编解码器、分辨率选择），一键添加 / 全部添加
 
-5. **广告拦截**
+5. **书签管理**
+   - Room 持久化存储（url 唯一索引）
+   - 添加/删除/编辑/多选批量删除
+   - 域名嗅探模式绑定
+   - 新标签页 4 列 Grid 展示 + Google S2 Favicon API
+
+6. **广告拦截**
    - URL 关键词过滤（ad、ads、adv、advertisement 等）
    - `shouldOverrideUrlLoading()` 拦截广告 URL
 
-6. **其他功能**
-   - 收藏功能（五角星按钮，点击后为黑色）
+7. **长按链接上下文菜单**
+   - "在新标签页中打开" + "复制链接"
+
+8. **其他功能**
+   - SSL 严格模式（设置页全局开关，默认忽略证书错误）
    - 后退/前进导航（连接 WebView）
    - 页面标题自动获取（用于文件名）
    - 加载进度条和遮罩
@@ -660,20 +675,21 @@ App 根据屏幕方向和宽度自动切换导航方式。
 
 | 任务 | 说明 | 状态 |
 |------|------|------|
-| 嗅探功能完善 | 支持更多网站、HLS.js 动态加载、DASH manifest | ❌ 待开发 |
-| 新标签页快捷方式 | 收藏网址以图标显示，使用网站 logo | ❌ 待开发 |
-| 浏览器书签管理 | 添加/删除/编辑/文件夹分类/搜索 | ❌ 待开发 |
-| 嗅探结果面板 | 详细列表、多分辨率选择、嗅探模式切换 | ❌ 待开发 |
-| 设置页面浏览器配置 | 嗅探模式、广告拦截、隐私设置、网站权限 | ❌ 待开发 |
+| 嗅探功能完善 | 支持 DASH manifest、直接 MP4/FLV 链接、HLS.js Blob URL | ❌ 待开发 |
+| 浏览器设置页面 | 嗅探超时、广告拦截开关、默认搜索引擎 | ❌ 待开发 |
 | 浏览器多窗口模式 | 分屏、画中画 | ❌ 待开发 |
+| Cookie/会话管理 | CookieManager 启用、持久化、清除浏览数据 | ❌ 待开发 |
+| UserAgent 管理 | 移动端/桌面/自定义 UA 切换 | ❌ 待开发 |
 
 ### 中优先级
 
 | 任务 | 说明 | 状态 |
 |------|------|------|
 | 仅 WiFi 下载选项 | 设置页面添加开关 | ❌ 待开发 |
-| 浏览器最近访问记录 | 显示最近访问的网站 | ❌ 待开发 |
-| 浏览器历史记录 | 完整的浏览历史 | ❌ 待开发 |
+| 浏览器历史记录 | 最近访问 + 完整浏览历史 | ❌ 待开发 |
+| 搜索引擎集成 | 地址栏支持搜索查询 | ❌ 待开发 |
+| 书签文件夹分类 | 文件夹分类 / 排序 / 搜索 | ❌ 待开发 |
+| 长按菜单扩展 | 后台打开、分享、下载 | ❌ 待开发 |
 
 ### 低优先级
 
@@ -684,6 +700,9 @@ App 根据屏幕方向和宽度自动切换导航方式。
 | 下载历史搜索 | 搜索下载历史 | ❌ 待开发 |
 | 导出/导入任务列表 | 备份和恢复任务 | ❌ 待开发 |
 | 浏览器手势操作 | 左滑返回、右滑前进、下拉刷新 | ❌ 待开发 |
+| 页面内查找 | Find in Page | ❌ 待开发 |
+| 下载速度限制 | 每任务速度限制 | ❌ 待开发 |
+| 网站权限管理 | 按域名配置 JS/弹窗/通知 | ❌ 待开发 |
 
 ---
 
@@ -711,7 +730,10 @@ data class Tab(
     val isLoading: Boolean = false,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val isFavorite: Boolean = false
+    val isBookmarked: Boolean = false,
+    val sniffedLinks: List<SniffedLink> = emptyList(),
+    val sniffState: SniffState = SniffState.IDLE,
+    val sniffProgress: String = ""
 )
 ```
 
