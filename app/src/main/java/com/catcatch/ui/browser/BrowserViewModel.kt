@@ -482,7 +482,10 @@ class BrowserViewModel @Inject constructor(
                     tab.copy(
                         url = finalUrl,
                         isLoading = true,
-                        title = ""
+                        title = "",
+                        sniffedLinks = emptyList(),
+                        sniffState = SniffState.IDLE,
+                        sniffProgress = ""
                     )
                 } else {
                     tab
