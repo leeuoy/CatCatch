@@ -623,7 +623,7 @@ class DownloadService : Service() {
         val result = copyFileToSaf(sourceFile, outputName, safUri)
         sourceFile.delete()
         downloadDir.deleteRecursively()
-        return result.displayName
+        return result.uri.toString()
     }
 
     private fun mergeSegments(downloadDir: File, segmentCount: Int, outputFile: File) {
