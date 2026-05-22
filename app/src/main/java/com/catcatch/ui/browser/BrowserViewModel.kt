@@ -1082,6 +1082,33 @@ class BrowserViewModel @Inject constructor(
         updateActiveTab { it.copy(sniffedLinks = emptyList(), sniffState = SniffState.IDLE, sniffProgress = "") }
     }
 
+    /**
+     * 移除单个嗅探链接，剩余链接重新编号
+     */
+    fun removeSniffedLink(url: String) {
+        updateActiveTab { tab ->
+            val updatedLinks = tab.sniffedLinks.filterNot { it.url == url }
+            // 重新命名：多个链接时添加序号，单个链接不加
+            val reindexed = if (updatedLinks.size > 1) {
+                updatedLinks.mapIndexed { index, link ->
+                    link.copy(fileName = generateFileName(link.url, index))
+                }
+            } else {
+                updatedLinks.map { link ->
+                    link.copy(fileName = generateFileName(link.url))
+                }
+            }
+            tab.copy(
+                sniffedLinks = reindexed,
+                sniffState = if (reindexed.isEmpty()) SniffState.EMPTY else tab.sniffState
+            )
+        }
+        // 从已捕获集合中移除，允许重新嗅探同一 URL
+        getCapturedUrls(_state.value.activeTabId).remove(url)
+        // 从节流缓存中移除
+        sniffThrottle.remove(url)
+    }
+
     // 日志缓冲：减少高频 emit 对主线程的压力
     private val logBuffer = java.util.concurrent.CopyOnWriteArrayList<String>()
     private var logFlushJob: kotlinx.coroutines.Job? = null

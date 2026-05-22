@@ -591,6 +591,7 @@ fun BrowserScreen(
                         isSniffing = state.isSniffing,
                         onSelectVariant = { url, index -> viewModel.selectVariant(url, index) },
                         onAddTask = { link -> viewModel.addTask(link) },
+                        onRemoveLink = { url -> viewModel.removeSniffedLink(url) },
                         onSniffModeChange = { mode -> viewModel.setSniffMode(mode) },
                         onReSniff = { viewModel.reSniff() },
                         onStopSniffing = { viewModel.stopSniffing() },
@@ -1529,6 +1530,7 @@ private fun SnifferPanelContent(
     isSniffing: Boolean,
     onSelectVariant: (String, Int) -> Unit,
     onAddTask: (com.catcatch.ui.browser.model.SniffedLink) -> Unit,
+    onRemoveLink: (String) -> Unit,
     onSniffModeChange: (SniffMode) -> Unit,
     onReSniff: () -> Unit,
     onStopSniffing: () -> Unit,
@@ -1631,7 +1633,8 @@ private fun SnifferPanelContent(
                 SniffedLinkItem(
                     link = link,
                     onSelectVariant = { index -> onSelectVariant(link.url, index) },
-                    onAdd = { onAddTask(link) }
+                    onAdd = { onAddTask(link) },
+                    onRemove = { onRemoveLink(link.url) }
                 )
             }
         }
@@ -1667,7 +1670,8 @@ private fun SnifferPanelContent(
 private fun SniffedLinkItem(
     link: com.catcatch.ui.browser.model.SniffedLink,
     onSelectVariant: (Int) -> Unit,
-    onAdd: () -> Unit
+    onAdd: () -> Unit,
+    onRemove: () -> Unit
 ) {
     var dropdownExpanded by remember { mutableStateOf(false) }
 
@@ -1799,11 +1803,21 @@ private fun SniffedLinkItem(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 底部：添加下载按钮
+            // 底部：移除 + 添加下载按钮
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                TextButton(onClick = onRemove) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("移除", color = MaterialTheme.colorScheme.error)
+                }
                 TextButton(onClick = onAdd) {
                     Icon(
                         Icons.Default.FileDownload,
