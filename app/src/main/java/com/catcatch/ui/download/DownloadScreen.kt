@@ -334,7 +334,7 @@ private fun openVideoFile(context: android.content.Context, task: DownloadTask) 
             return
         }
         val mimeType = if (task.displayName.endsWith(".mp4", ignoreCase = true)) "video/mp4" else "video/*"
-        android.util.Log.i(TAG, "播放视频: uri=$uri, mimeType=$mimeType, savedPath=${task.savedPath}")
+        android.util.Log.i(TAG, "播放视频: uri=$uri, mimeType=$mimeType")
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -351,47 +351,18 @@ private fun openVideoFile(context: android.content.Context, task: DownloadTask) 
  * 打开文件所在目录（交给外部文件管理器）
  */
 private fun openFileDirectory(context: android.content.Context, task: DownloadTask) {
-    val savedPath = task.savedPath
-    android.util.Log.i(TAG, "打开目录: savedPath=$savedPath, outputDir=${task.outputDir}")
+    val fileUri = resolveFileUri(context, task)
+    android.util.Log.i(TAG, "打开目录: savedPath=${task.savedPath}, outputDir=${task.outputDir}, resolved=$fileUri")
     try {
-        if (savedPath.startsWith("content://")) {
-            // SAF 模式：打开 SAF 树目录
-            val safUri = android.net.Uri.parse(task.outputDir)
-            android.util.Log.i(TAG, "SAF 模式打开目录: safUri=$safUri")
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(safUri, "vnd.android.document/directory")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(intent)
-            android.util.Log.i(TAG, "SAF 目录 Intent 已发送")
-        } else if (savedPath.isNotEmpty()) {
-            // 非 SAF 模式：通过 FileProvider 打开目录
-            val dir = File(savedPath).parentFile ?: File(task.outputDir)
-            android.util.Log.i(TAG, "FileProvider 模式: dir=${dir.absolutePath}, exists=${dir.exists()}")
-            val dirUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dir)
-            android.util.Log.i(TAG, "FileProvider URI: $dirUri")
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(dirUri, "resource/folder")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            }
-            try {
-                context.startActivity(intent)
-                android.util.Log.i(TAG, "目录 Intent 已发送")
-            } catch (e: Exception) {
-                // 文件管理器不支持 resource/folder，回退到打开文件本身
-                android.util.Log.w(TAG, "resource/folder 失败，回退到文件视图: ${e.message}")
-                val fileUri = resolveFileUri(context, task) ?: return
-                val fileIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(fileUri, "*/*")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-                }
-                context.startActivity(fileIntent)
-                android.util.Log.i(TAG, "回退文件视图 Intent 已发送")
-            }
-        } else {
-            android.util.Log.w(TAG, "打开目录失败: savedPath 为空")
-            android.widget.Toast.makeText(context, "文件路径未知", android.widget.Toast.LENGTH_SHORT).show()
+        if (fileUri == null) return
+
+        // 尝试通过文件管理器打开目录
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(fileUri, "*/*")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
+        context.startActivity(intent)
+        android.util.Log.i(TAG, "打开目录 Intent 已发送: $fileUri")
     } catch (e: Exception) {
         android.util.Log.e(TAG, "打开目录失败: ${e.javaClass.simpleName}: ${e.message}", e)
         android.widget.Toast.makeText(context, "无法打开目录: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
@@ -399,38 +370,69 @@ private fun openFileDirectory(context: android.content.Context, task: DownloadTa
 }
 
 /**
- * 解析文件 URI：SAF content URI 或 FileProvider URI
+ * 解析文件 URI，按优先级尝试多种路径回退策略
+ *
+ * 路径来源优先级：
+ * 1. savedPath（SAF content:// URI 或物理绝对路径）
+ * 2. outputDir + displayName（非 SAF 直接下载场景）
+ * 3. 内部缓存目录（SAF 中转文件可能残留）
  */
 private fun resolveFileUri(context: android.content.Context, task: DownloadTask): android.net.Uri? {
     val savedPath = task.savedPath
-    android.util.Log.d(TAG, "resolveFileUri: savedPath=$savedPath, outputDir=${task.outputDir}, displayName=${task.displayName}")
+    val displayName = task.displayName
+    val outputDir = task.outputDir
+    android.util.Log.d(TAG, "resolveFileUri: savedPath=$savedPath, outputDir=$outputDir, displayName=$displayName")
 
+    // 1. SAF content:// URI（新版本 savedPath 存储完整 URI）
     if (savedPath.startsWith("content://")) {
         val uri = android.net.Uri.parse(savedPath)
-        android.util.Log.d(TAG, "使用 SAF content URI: $uri")
+        android.util.Log.d(TAG, "SAF content URI: $uri")
         return uri
     }
-    // 尝试 savedPath 作为文件路径
-    if (savedPath.isNotEmpty()) {
+
+    // 2. savedPath 为物理绝对路径
+    if (savedPath.startsWith("/")) {
         val file = File(savedPath)
-        android.util.Log.d(TAG, "检查 savedPath 文件: ${file.absolutePath}, exists=${file.exists()}")
+        android.util.Log.d(TAG, "savedPath 绝对路径: ${file.absolutePath}, exists=${file.exists()}")
         if (file.exists()) {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            android.util.Log.d(TAG, "FileProvider URI: $uri")
-            return uri
+            return fileToUri(context, file, "savedPath")
         }
     }
-    // 回退：从 outputDir + displayName 构造路径
-    val fallbackFile = File(task.outputDir, task.displayName)
-    android.util.Log.d(TAG, "回退检查: ${fallbackFile.absolutePath}, exists=${fallbackFile.exists()}")
-    if (fallbackFile.exists()) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", fallbackFile)
-        android.util.Log.d(TAG, "回退 FileProvider URI: $uri")
-        return uri
+
+    // 3. outputDir + displayName（非 SAF 直接下载，savedPath 为空或异常时回退）
+    val outputFile = File(outputDir, displayName)
+    android.util.Log.d(TAG, "outputDir+displayName: ${outputFile.absolutePath}, exists=${outputFile.exists()}")
+    if (outputFile.exists()) {
+        return fileToUri(context, outputFile, "outputDir+displayName")
     }
-    android.util.Log.w(TAG, "文件不存在: savedPath=$savedPath, fallback=${fallbackFile.absolutePath}")
+
+    // 4. 内部缓存目录（SAF 模式下载时的中转目录，可能未被清理）
+    val cacheDirs = listOfNotNull(
+        context.getExternalFilesDir("transcode"),
+        File(context.cacheDir, "downloads")
+    )
+    for (cacheDir in cacheDirs) {
+        val cachedFile = File(cacheDir, displayName)
+        android.util.Log.d(TAG, "缓存目录: ${cachedFile.absolutePath}, exists=${cachedFile.exists()}")
+        if (cachedFile.exists()) {
+            return fileToUri(context, cachedFile, "cache")
+        }
+    }
+
+    android.util.Log.w(TAG, "文件不存在: savedPath=$savedPath, outputDir=$outputDir, displayName=$displayName")
     android.widget.Toast.makeText(context, "文件不存在", android.widget.Toast.LENGTH_SHORT).show()
     return null
+}
+
+private fun fileToUri(context: android.content.Context, file: File, source: String): android.net.Uri {
+    return try {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        android.util.Log.d(TAG, "[$source] FileProvider URI: $uri")
+        uri
+    } catch (e: Exception) {
+        android.util.Log.w(TAG, "[$source] FileProvider 失败，回退 file:// URI: ${e.message}")
+        android.net.Uri.fromFile(file)
+    }
 }
 
 /**
