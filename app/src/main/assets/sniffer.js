@@ -8,8 +8,8 @@
 
     // ==================== 配置 ====================
     const CONFIG = {
-        AD_KEYWORDS: ['ad', 'ads', 'adv', 'advertisement', 'silent-basis'],
-        MEDIA_EXTENSIONS: ['.m3u8', '.mpd', '.mp4', '.flv'],
+        AD_KEYWORDS: ['/ad/', '/ads/', '/adv/', 'advertisement', 'silent-basis', 'ad-manager', 'ad-tag', 'adserver'],
+        MEDIA_EXTENSIONS: ['.m3u8', '.mpd', '.mp4', '.flv', '.webm'],
         LOG_PREFIX: '[CatCatch]',
         MAX_LOG_LINES: 100,
         MAX_VALUE_LENGTH: 10000,
@@ -88,6 +88,16 @@
 
     function notifyM3u8Found(url, headers) {
         if (!url || state.capturedUrls.has(url) || state.pendingUrls.has(url)) {
+            return;
+        }
+        // 过滤 blob: 和 data: URL，这些不是真实的网络地址，无法下载
+        if (url.startsWith('blob:') || url.startsWith('data:')) {
+            log(`跳过不可下载的 URL: ${url.substring(0, 60)}`);
+            return;
+        }
+        // 广告 URL 过滤（在 JS 层拦截，减少跨 Bridge 通信）
+        if (isAdUrl(url)) {
+            log(`已过滤广告资源: ${url.substring(0, 60)}`);
             return;
         }
         state.capturedUrls.add(url);
@@ -230,7 +240,8 @@
                     // 监听 <video> 元素
                     if (node.tagName === 'VIDEO') {
                         const src = node.src || node.currentSrc;
-                        if (src && isMediaUrl(src)) {
+                        // 只收集真实的 http/https 地址，过滤 blob:/data:
+                        if (src && src.startsWith('http') && isMediaUrl(src)) {
                             notifyM3u8Found(src, buildHeaders(src));
                         }
                     }
@@ -239,7 +250,7 @@
                     if (node.querySelectorAll) {
                         node.querySelectorAll('video').forEach(video => {
                             const src = video.src || video.currentSrc;
-                            if (src && isMediaUrl(src)) {
+                            if (src && src.startsWith('http') && isMediaUrl(src)) {
                                 notifyM3u8Found(src, buildHeaders(src));
                             }
                         });
@@ -303,7 +314,8 @@
         try {
             document.querySelectorAll('video').forEach(video => {
                 const src = video.src || video.currentSrc;
-                if (src) foundUrls.add(src);
+                // 过滤 blob:/data: URL，只收集真实的 http/https 地址
+                if (src && src.startsWith('http')) foundUrls.add(src);
             });
         } catch (e) {
             log(`Video 扫描失败: ${e.message}`);
@@ -702,9 +714,12 @@
     function isDisguisedM3u8Url(url) {
         if (!url) return false;
         const lower = url.toLowerCase();
+        // 只匹配 manifest 文件伪装，不匹配分片文件（CLS-000.jpg 等）
         const result = isMediaUrl(lower) ||
             lower.includes('index.jpg') ||
-            lower.includes('index.ts');
+            lower.includes('index.ts') ||
+            lower.includes('index.jpeg') ||
+            lower.includes('index.png');
         log('[伪装] URL检查: ' + (result ? '✓匹配' : '✗跳过') + ' ' + url.substring(0, 100));
         return result;
     }
@@ -938,14 +953,52 @@
             this.addEventListener('load', function() {
                 try {
                     log('[伪装] XHR完成: ' + urlStr.substring(0, 100));
-                    if (isDisguisedM3u8Url(urlStr)) {
-                        var headers = buildHeaders(urlStr, this._catcatchHeaders || {});
+                    var headers = buildHeaders(urlStr, this._catcatchHeaders || {});
+                    var responseText = '';
+
+                    // 1. 媒体扩展名匹配
+                    if (isMediaUrl(urlStr)) {
+                        if (urlStr.includes('.m3u8') && typeof this.responseText === 'string') {
+                            if (this.responseText.includes('#EXTM3U')) {
+                                log('[伪装] ✓ XHR发现.m3u8 M3U8!');
+                                notifyM3u8Found(urlStr, headers);
+                            }
+                        } else {
+                            log('[伪装] ✓ XHR发现媒体资源: ' + urlStr.substring(0, 80));
+                            notifyM3u8Found(urlStr, headers);
+                        }
+                    }
+                    // 2. 伪装 URL 模式（index.jpg 等）
+                    else if (isDisguisedM3u8Url(urlStr)) {
                         if (typeof this.responseText === 'string' && verifyM3U8Content(this.responseText)) {
                             log('[伪装] ✓ XHR发现伪装M3U8!');
                             notifyM3u8Found(urlStr, headers);
-                        } else if (isMediaUrl(urlStr)) {
-                            log('[伪装] ✓ XHR发现.m3u8 URL');
+                        }
+                    }
+                    // 3. API 响应深度检查
+                    else if (typeof this.responseText === 'string' && this.responseText.length > 0) {
+                        responseText = this.responseText;
+                        // 检查响应体是否直接是 M3U8
+                        if (responseText.includes('#EXTM3U')) {
+                            log('[伪装] ✓ XHR响应包含M3U8内容: ' + urlStr.substring(0, 80));
                             notifyM3u8Found(urlStr, headers);
+                        }
+                        // 检查响应体是否是 DASH
+                        else if (responseText.includes('<MPD') || responseText.includes('urn:mpeg:dash')) {
+                            log('[伪装] ✓ XHR响应包含DASH内容: ' + urlStr.substring(0, 80));
+                            notifyM3u8Found(urlStr, headers);
+                        }
+                        // 扫描响应中的媒体 URL
+                        else if (urlStr.match(/\/(api|play|stream|video|manifest)\b/i)) {
+                            var mediaPatterns = /https?:\/\/[^\s"'`\\]+?\.(?:m3u8|mpd|mp4|flv|webm)[^\s"'`\\]*/gi;
+                            var matches = responseText.match(mediaPatterns);
+                            if (matches) {
+                                matches.forEach(function(mediaUrl) {
+                                    mediaUrl = mediaUrl.replace(/[;"'}\]\\]+$/, '');
+                                    log('[伪装] ✓ XHR响应中发现媒体URL: ' + mediaUrl.substring(0, 80));
+                                    notifyM3u8Found(mediaUrl, buildHeaders(mediaUrl));
+                                });
+                            }
                         }
                     }
                 } catch (e) { log('[伪装] XHR处理错误: ' + e.message); }
@@ -965,8 +1018,18 @@
                 try {
                     log('[伪装] fetch完成[#' + fetchCount + ']: ' + url.substring(0, 100) + ' status=' + response.status);
                     var headers = buildHeaders(url, requestHeaders);
+                    var contentType = response.headers.get('content-type') || '';
 
-                    if (url.includes('.m3u8')) {
+                    // 1. Content-Type 直接匹配 M3U8/DASH
+                    if (contentType.includes('mpegurl') || contentType.includes('x-mpegURL')) {
+                        log('[伪装] ✓ Content-Type 匹配 M3U8: ' + contentType);
+                        notifyM3u8Found(url, headers);
+                    } else if (contentType.includes('dash+xml')) {
+                        log('[伪装] ✓ Content-Type 匹配 DASH: ' + contentType);
+                        notifyM3u8Found(url, headers);
+                    }
+                    // 2. URL 包含媒体扩展名
+                    else if (url.includes('.m3u8')) {
                         log('[伪装] fetch URL含.m3u8，验证内容...');
                         response.clone().text().then(function(text) {
                             if (verifyM3U8Content(text)) {
@@ -977,7 +1040,9 @@
                     } else if (isMediaUrl(url)) {
                         log('[伪装] ✓ fetch发现媒体资源: ' + url.substring(0, 80));
                         notifyM3u8Found(url, headers);
-                    } else if (isDisguisedM3u8Url(url)) {
+                    }
+                    // 3. 伪装 URL 模式（index.jpg 等）
+                    else if (isDisguisedM3u8Url(url)) {
                         log('[伪装] fetch URL匹配伪装规则，验证内容...');
                         response.clone().text().then(function(text) {
                             if (verifyM3U8Content(text)) {
@@ -986,11 +1051,38 @@
                             }
                         }).catch(function(e) { log('[伪装] fetch 伪装URL读取失败: ' + e); });
                     }
+                    // 4. API 响应深度检查：/api/、/play 等路径可能返回流地址或 M3U8 内容
+                    else if (response.status === 200 && url.match(/\/(api|play|stream|video|manifest)\b/i)) {
+                        response.clone().text().then(function(text) {
+                            if (!text) return;
+                            // 检查响应体是否直接包含 M3U8 内容
+                            if (text.includes('#EXTM3U')) {
+                                log('[伪装] ✓ API响应包含M3U8内容: ' + url.substring(0, 80));
+                                notifyM3u8Found(url, headers);
+                                return;
+                            }
+                            // 检查响应体是否直接包含 MPD (DASH) 内容
+                            if (text.includes('<MPD') || text.includes('urn:mpeg:dash')) {
+                                log('[伪装] ✓ API响应包含DASH内容: ' + url.substring(0, 80));
+                                notifyM3u8Found(url, headers);
+                                return;
+                            }
+                            // 扫描 JSON 响应中的媒体 URL
+                            var mediaPatterns = /https?:\/\/[^\s"'`\\]+?\.(?:m3u8|mpd|mp4|flv|webm)[^\s"'`\\]*/gi;
+                            var matches = text.match(mediaPatterns);
+                            if (matches) {
+                                matches.forEach(function(mediaUrl) {
+                                    mediaUrl = mediaUrl.replace(/[;"'}\]\\]+$/, '');
+                                    log('[伪装] ✓ API响应中发现媒体URL: ' + mediaUrl.substring(0, 80));
+                                    notifyM3u8Found(mediaUrl, buildHeaders(mediaUrl));
+                                });
+                            }
+                        }).catch(function(e) { log('[伪装] API响应读取失败: ' + e); });
+                    }
 
-                    // 检查 Content-Type
-                    var contentType = response.headers.get('content-type') || '';
-                    if (contentType.includes('mpegurl') || contentType.includes('x-mpegURL')) {
-                        log('[伪装] ✓ Content-Type 匹配 M3U8: ' + contentType);
+                    // 5. 所有响应的 Content-Type 检查（兜底）
+                    if (contentType.includes('video/mp4')) {
+                        log('[伪装] ✓ Content-Type 匹配 video/mp4: ' + url.substring(0, 80));
                         notifyM3u8Found(url, headers);
                     }
                 } catch (e) { log('[伪装] fetch处理错误: ' + e.message); }

@@ -125,6 +125,45 @@ import com.catcatch.util.PermissionUtil
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+/**
+ * 早期 XHR/fetch 拦截脚本（onPageStarted 注入）
+ * 在页面脚本执行前 hook 网络请求，确保 HLS.js 等播放器的 M3U8 请求不被遗漏
+ * 记录所有 XHR/fetch 响应的 URL + Content-Type，供后续 sniffer.js 完整过滤
+ */
+private val EARLY_INTERCEPTOR_SCRIPT = """
+(function(){
+    if (window._catcatchEarlyHooked) return;
+    window._catcatchEarlyHooked = true;
+    // 记录所有 XHR/fetch 响应（URL + Content-Type + 状态码），供 sniffer.js 后续检查
+    window._catcatchEarlyResponses = [];
+
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+        this._ccUrl = url;
+        this.addEventListener('load', function() {
+            try {
+                var u = String(this._ccUrl || '');
+                var ct = '';
+                try { ct = this.getResponseHeader('content-type') || ''; } catch(e) {}
+                window._catcatchEarlyResponses.push({url: u, status: this.status, ct: ct});
+            } catch(e) {}
+        });
+        return origOpen.apply(this, arguments);
+    };
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+        var url = (input && input.url) || String(input);
+        return origFetch.apply(this, arguments).then(function(resp) {
+            try {
+                var ct = resp.headers.get('content-type') || '';
+                window._catcatchEarlyResponses.push({url: url, status: resp.status, ct: ct});
+            } catch(e) {}
+            return resp;
+        });
+    };
+})();
+""".trimIndent()
+
 @Composable
 fun BrowserScreen(
     viewModel: BrowserViewModel = hiltViewModel()
@@ -1841,15 +1880,19 @@ private fun CatCatchWebView(
                 }
             }
 
-            // 可见性管理：活跃标签加载完成后显示，其余隐藏
+            // 可见性管理：仅当活跃标签或加载状态变化时更新，减少不必要的布局计算
             val activeTab = tabs.find { it.id == activeTabId }
             for ((id, view) in webViews) {
+                val desiredVisibility = when {
+                    id != activeTabId -> android.view.View.GONE
+                    activeTab?.isLoading == true -> android.view.View.INVISIBLE
+                    else -> android.view.View.VISIBLE
+                }
+                if (view.visibility != desiredVisibility) {
+                    view.visibility = desiredVisibility
+                }
                 if (id == activeTabId) {
-                    // 加载中的标签保持 INVISIBLE，由加载遮罩覆盖；加载完成后再显示
-                    view.visibility = if (activeTab?.isLoading != true) android.view.View.VISIBLE else android.view.View.INVISIBLE
                     container.bringChildToFront(view)
-                } else {
-                    view.visibility = android.view.View.GONE
                 }
             }
 
@@ -2002,15 +2045,40 @@ private fun createWebView(
                 view: WebView, request: WebResourceRequest
             ): WebResourceResponse? {
                 val url = request.url.toString()
+                // 注意：此回调在 WebView IO 线程执行，不能调用 view.url 等主线程方法
+                // 通过 request headers 的 Referer 获取页面 URL
+                val pageUrl = request.requestHeaders["Referer"]
+                // 原生层广告过滤（在 shouldInterceptRequest 拦截，避免广告 .mp4 进入嗅探列表）
+                if (SiteConfigs.isAdUrl(url)) {
+                    return super.shouldInterceptRequest(view, request)
+                }
                 when {
-                    url.contains(".m3u8", ignoreCase = true) ->
+                    url.contains(".m3u8", ignoreCase = true) -> {
+                        android.util.Log.d("CatCatch", "[Kotlin] 网络拦截 M3U8: ${url.take(100)}")
                         viewModel.onNetworkM3u8Sniffed(url, tabId)
+                    }
                     url.contains(".mpd", ignoreCase = true) ||
                     url.contains(".mp4", ignoreCase = true) ||
-                    url.contains(".flv", ignoreCase = true) ->
-                        viewModel.onDirectMediaSniffed(url, view.url, tabId)
+                    url.contains(".flv", ignoreCase = true) ||
+                    url.contains(".webm", ignoreCase = true) -> {
+                        viewModel.onDirectMediaSniffed(url, pageUrl, tabId)
+                    }
                 }
                 return super.shouldInterceptRequest(view, request)
+            }
+
+            // 原生兜底：捕获 JS 拦截器遗漏的伪装资源（如 index.jpg 在 JS hook 生效前就被请求）
+            override fun onLoadResource(view: WebView, resourceUrl: String?) {
+                super.onLoadResource(view, resourceUrl)
+                if (resourceUrl.isNullOrEmpty()) return
+                val lower = resourceUrl.lowercase()
+                // 只匹配 manifest 伪装（index.jpg/index.ts），不匹配分片文件（CLS-000.jpg 等）
+                val isDisguised = lower.contains("index.jpg") || lower.contains("index.ts") ||
+                    lower.contains("index.jpeg") || lower.contains("index.png")
+                if (isDisguised) {
+                    android.util.Log.d("CatCatch", "[Kotlin] onLoadResource 发现伪装URL: ${resourceUrl.take(100)}")
+                    viewModel.onNetworkM3u8Sniffed(resourceUrl, tabId)
+                }
             }
 
             override fun shouldOverrideUrlLoading(
@@ -2056,6 +2124,10 @@ private fun createWebView(
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 url?.let { viewModel.onPageStarted(it, tabId) }
+
+                // 提前注入最小 XHR/fetch 拦截器，在页面脚本执行前 hook 网络请求
+                // 解决 HLS.js 的 M3U8 请求在 sniffer.js 完整注入前就已完成的问题
+                view.evaluateJavascript(EARLY_INTERCEPTOR_SCRIPT, null)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
@@ -2079,6 +2151,42 @@ private fun createWebView(
                     }
                     android.util.Log.d("CatCatch", "onPageFinished: mode=$currentMode, script=$initScript, snifferLen=${snifferScript.length}")
                     view.evaluateJavascript(initScript, null)
+
+                    // 处理早期拦截器捕获的 URL（在 sniffer.js 注入前就已经被 XHR/fetch 拦截到的请求）
+                    view.evaluateJavascript("""
+                        (function() {
+                            var early = window._catcatchEarlyResponses || [];
+                            if (early.length > 0) {
+                                console.log('[CatCatch] 早期拦截器发现 ' + early.length + ' 个响应');
+                                // 广告关键词（与 SiteConfigs.AD_KEYWORDS / sniffer.js AD_KEYWORDS 一致）
+                                var adKeywords = ['/ad/', '/ads/', '/adv/', 'advertisement', 'silent-basis', 'ad-manager', 'ad-tag', 'adserver', 'banner', 'popup', 'sponsor'];
+                                function isAdUrl(u) { var l = u.toLowerCase(); return adKeywords.some(function(k) { return l.includes(k); }); }
+                                // 完整过滤规则：媒体扩展名 + Content-Type + 伪装模式
+                                var mediaExts = /\.(?:m3u8|mpd|mp4|flv|webm)(\?|$)/i;
+                                // 伪装模式：仅匹配 manifest 伪装（index.jpg/index.ts 等）
+                                var disguiseExts = /index\.(jpg|jpeg|png|gif|bmp|ts|html)(\?|$)/i;
+                                early.forEach(function(item) {
+                                    var u = item.url || '';
+                                    var ct = item.ct || '';
+                                    // 跳过 blob:、data: 和广告 URL
+                                    if (!u || u.startsWith('blob:') || u.startsWith('data:') || isAdUrl(u)) return;
+                                    var isMedia = mediaExts.test(u);
+                                    var isM3u8CT = ct.includes('mpegurl') || ct.includes('x-mpegURL');
+                                    var isDashCT = ct.includes('dash+xml');
+                                    var isVideoCT = ct.includes('video/mp4');
+                                    var isDisguise = disguiseExts.test(u);
+                                    if (isMedia || isM3u8CT || isDashCT || isVideoCT || isDisguise) {
+                                        console.log('[CatCatch] 早期发现媒体: ' + u.substring(0, 100) + ' ct=' + ct);
+                                        try {
+                                            var headers = JSON.stringify({origin: window.location.origin, referer: window.location.href});
+                                            window.Android.onM3u8Found(u, headers);
+                                        } catch(e) {}
+                                    }
+                                });
+                                window._catcatchEarlyResponses = [];
+                            }
+                        })();
+                    """.trimIndent(), null)
                 } else {
                     android.util.Log.w("CatCatch", "onPageFinished: snifferScript为空! mode=${viewModel.state.value.sniffMode}")
                 }

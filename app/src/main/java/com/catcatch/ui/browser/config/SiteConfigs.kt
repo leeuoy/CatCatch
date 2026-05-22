@@ -88,8 +88,8 @@ object SiteConfigs {
      * 广告关键词列表
      */
     val AD_KEYWORDS = listOf(
-        "ad", "ads", "adv", "advertisement", "silent-basis",
-        "banner", "popup", "sponsor"
+        "/ad/", "/ads/", "/adv/", "advertisement", "silent-basis",
+        "ad-manager", "ad-tag", "adserver", "banner", "popup", "sponsor"
     )
 
     /**

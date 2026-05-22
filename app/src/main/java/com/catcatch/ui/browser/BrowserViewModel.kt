@@ -141,6 +141,20 @@ class BrowserViewModel @Inject constructor(
     private var currentDownloadDir = AppPreferences.DEFAULT_DOWNLOAD_DIR
     private var minVideoDuration = AppPreferences.DEFAULT_MIN_VIDEO_DURATION
     private val capturedUrls = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+    // 防止 shouldInterceptRequest 高频调用导致主线程过载
+    private val sniffThrottle = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun shouldProcessSniff(url: String): Boolean {
+        val now = System.currentTimeMillis()
+        val lastTime = sniffThrottle[url]
+        if (lastTime != null && now - lastTime < SNIFF_THROTTLE_MS) return false
+        sniffThrottle[url] = now
+        // 清理过期条目（避免内存泄漏，最多保留 200 条）
+        if (sniffThrottle.size > 200) {
+            val expireTime = now - SNIFF_THROTTLE_MS * 2
+            sniffThrottle.entries.removeIf { it.value < expireTime }
+        }
+        return true
+    }
 
     private fun getCapturedUrls(tabId: String?): MutableSet<String> {
         val id = tabId ?: _state.value.activeTabId ?: return mutableSetOf()
@@ -552,6 +566,7 @@ class BrowserViewModel @Inject constructor(
     // ==================== 嗅探处理 ====================
 
     fun onM3u8Sniffed(url: String, headers: Map<String, String>, source: SniffSource = SniffSource.DOM, tabId: String? = null) {
+        if (!shouldProcessSniff(url)) return
         val captured = getCapturedUrls(tabId)
         if (url.isBlank() || url in captured) return
         captured.add(url)
@@ -585,6 +600,7 @@ class BrowserViewModel @Inject constructor(
     }
 
     fun onNetworkM3u8Sniffed(url: String, tabId: String? = null) {
+        if (!shouldProcessSniff(url)) return
         val captured = getCapturedUrls(tabId)
         if (url.isBlank() || url in captured) return
         captured.add(url)
@@ -614,25 +630,76 @@ class BrowserViewModel @Inject constructor(
     }
 
     /**
-     * Kotlin 网络层拦截到非 M3U8 媒体资源（MPD/MP4/FLV）
+     * Kotlin 网络层拦截到非 M3U8 媒体资源（MPD/MP4/FLV/WebM）
      */
     fun onDirectMediaSniffed(url: String, pageUrl: String? = null, tabId: String? = null) {
+        if (!shouldProcessSniff(url)) return
         val captured = getCapturedUrls(tabId)
         if (url.isBlank() || url in captured) return
-        captured.add(url)
 
+        // 广告 URL 过滤：在嗅探阶段就拦截广告资源，避免显示在结果列表中
+        if (SiteConfigs.isAdUrl(url)) {
+            addLog("已过滤广告资源: ${url.substringAfterLast('/').take(40)}")
+            return
+        }
+
+        captured.add(url)
         val headers = extractHeadersFromUrl(url)
         addDirectMediaLink(url, headers, SniffSource.NETWORK, tabId)
+
+        // 异步检查文件大小，估算时长用于短视频过滤
+        viewModelScope.launch {
+            try {
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .head()
+                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                    .build()
+                val response = okHttpClient.newCall(request).execute()
+                val contentLength = response.header("Content-Length")?.toLongOrNull() ?: 0L
+                response.close()
+
+                if (contentLength > 0) {
+                    // 基于文件大小估算视频时长（假设平均码率 2Mbps）
+                    val estimatedDuration = contentLength * 8.0 / 2_000_000
+                    if (minVideoDuration > 0 && estimatedDuration > 0 && estimatedDuration < minVideoDuration) {
+                        // 更新链接时长，触发短视频过滤
+                        updateActiveTab(tabId) { tab ->
+                            val updatedLinks = tab.sniffedLinks.filterNot { it.url == url }
+                            tab.copy(sniffedLinks = updatedLinks)
+                        }
+                        addLog("已过滤短视频广告 (≈${formatDuration(estimatedDuration)}, ${contentLength / 1024}KB): ${url.substringAfterLast('/').take(40)}")
+                    } else if (estimatedDuration > 0) {
+                        // 更新链接的时长信息
+                        updateActiveTab(tabId) { tab ->
+                            val updatedLinks = tab.sniffedLinks.map { link ->
+                                if (link.url == url) link.copy(duration = estimatedDuration) else link
+                            }
+                            tab.copy(sniffedLinks = updatedLinks)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // HEAD 请求失败不影响嗅探结果
+            }
+        }
     }
 
     /**
      * 非 M3U8 媒体资源直接创建嗅探链接（无需 M3U8 解析）
      */
     private fun addDirectMediaLink(url: String, headers: Map<String, String>, source: SniffSource, tabId: String?) {
+        // 广告 URL 过滤
+        if (SiteConfigs.isAdUrl(url)) {
+            addLog("已过滤广告资源: ${url.substringAfterLast('/').take(40)}")
+            return
+        }
+
         val mediaType = when {
             url.contains(".mpd", ignoreCase = true) -> "DASH"
             url.contains(".mp4", ignoreCase = true) -> "MP4"
             url.contains(".flv", ignoreCase = true) -> "FLV"
+            url.contains(".webm", ignoreCase = true) -> "WebM"
             else -> "媒体"
         }
         val currentIndex = _state.value.activeTabSniffedLinks.size
@@ -1015,9 +1082,29 @@ class BrowserViewModel @Inject constructor(
         updateActiveTab { it.copy(sniffedLinks = emptyList(), sniffState = SniffState.IDLE, sniffProgress = "") }
     }
 
+    // 日志缓冲：减少高频 emit 对主线程的压力
+    private val logBuffer = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private var logFlushJob: kotlinx.coroutines.Job? = null
+
     fun addLog(message: String) {
+        logBuffer.add(message)
+        // 限制缓冲区大小
+        if (logBuffer.size > 50) {
+            flushLogs()
+        } else if (logFlushJob?.isActive != true) {
+            logFlushJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(150)
+                flushLogs()
+            }
+        }
+    }
+
+    private fun flushLogs() {
+        if (logBuffer.isEmpty()) return
+        val batch = logBuffer.toList()
+        logBuffer.clear()
         _state.update {
-            val newLogs = (it.logs + message).takeLast(100)
+            val newLogs = (it.logs + batch).takeLast(100)
             it.copy(logs = newLogs)
         }
     }
@@ -1066,7 +1153,13 @@ class BrowserViewModel @Inject constructor(
                 .take(50)
         } else {
             val path = url.substringBefore("?").substringAfterLast("/")
-            var name = path.substringBeforeLast(".").substringAfterLast("/")
+            // 直链媒体文件（MP4/WebM/FLV/MPD）保留扩展名，M3U8 无需保留
+            val isDirectMedia = listOf(".mp4", ".webm", ".flv", ".mpd").any { path.endsWith(it, ignoreCase = true) }
+            var name = if (isDirectMedia) {
+                path // 保留完整文件名（含扩展名）
+            } else {
+                path.substringBeforeLast(".") // M3U8 等剥离扩展名
+            }.substringAfterLast("/")
 
             if (name.isEmpty() || name in listOf("index", "playlist", "master", "video", "stream")) {
                 val pathSegments = url.substringBefore("?").substringAfter("://").split("/")
@@ -1152,11 +1245,8 @@ class BrowserViewModel @Inject constructor(
             buildMap {
                 put("origin", origin)
                 put("referer", origin)
-                // 从 WebView CookieManager 提取会话 Cookie
-                val cookie = android.webkit.CookieManager.getInstance().getCookie(url)
-                if (!cookie.isNullOrEmpty()) {
-                    put("cookie", cookie)
-                }
+                // Cookie 在添加下载任务时由 addTask/addAllTasks 实时提取，
+                // 这里不调用 CookieManager.getCookie() 避免同步 I/O 阻塞主线程
             }
         } catch (e: Exception) {
             emptyMap()
@@ -1268,5 +1358,6 @@ class BrowserViewModel @Inject constructor(
 
     companion object {
         private const val MAX_TITLE_LENGTH = 50
+        private const val SNIFF_THROTTLE_MS = 3000L // 同一 URL 3 秒内不重复处理
     }
 }
