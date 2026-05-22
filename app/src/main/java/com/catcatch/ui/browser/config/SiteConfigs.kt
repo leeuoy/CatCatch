@@ -4,31 +4,32 @@ import com.catcatch.ui.browser.model.SiteConfig
 
 /**
  * 预置网站配置
- * 从油猴脚本 SITE_CONFIGS 提取
+ * 站点级规则，优先级低于书签绑定
  */
 object SiteConfigs {
     private val configs = listOf(
         SiteConfig(
             domain = "chigua.com",
             name = "吃瓜",
-            useIndexFilter = false,
-            autoPlay = false
+            sniffMode = "AUTO",
+            blockAds = true
         ),
         SiteConfig(
             domain = "51cg1.com",
             name = "吃瓜",
-            useIndexFilter = false,
-            autoPlay = false
+            sniffMode = "AUTO",
+            blockAds = true
         ),
         SiteConfig(
             domain = "yggihubp.com",
             name = "吃瓜",
-            useIndexFilter = false,
-            autoPlay = false
+            sniffMode = "AUTO",
+            blockAds = true
         ),
         SiteConfig(
             domain = "rouva",
             name = "Rou",
+            sniffMode = "AUTO",
             useIndexFilter = true,
             autoPlay = true,
             blockAds = true
@@ -36,8 +37,35 @@ object SiteConfigs {
         SiteConfig(
             domain = "missav.live",
             name = "MissAV",
+            sniffMode = "NETWORK",
             useIndexFilter = true,
-            autoPlay = false
+            blockAds = true
+        ),
+        SiteConfig(
+            domain = "bilibili.com",
+            name = "B站",
+            sniffMode = "DEEP_SCAN",
+            useDesktopUA = true,
+            blockAds = true
+        ),
+        SiteConfig(
+            domain = "youtube.com",
+            name = "YouTube",
+            sniffMode = "DEEP_SCAN",
+            useDesktopUA = true,
+            blockAds = true
+        ),
+        SiteConfig(
+            domain = "vimeo.com",
+            name = "Vimeo",
+            sniffMode = "NETWORK",
+            blockAds = true
+        ),
+        SiteConfig(
+            domain = "dailymotion.com",
+            name = "Dailymotion",
+            sniffMode = "DEEP_SCAN",
+            blockAds = true
         )
     )
 

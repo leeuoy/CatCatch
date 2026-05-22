@@ -460,7 +460,8 @@ class BrowserViewModel @Inject constructor(
             )
         }
 
-        // 查找域名对应的嗅探模式绑定（仅在有绑定时切换，无绑定时保留当前模式）
+        // 查找域名对应的嗅探模式绑定
+        // 优先级：书签绑定 > 站点配置 > 全局设置（保留当前模式）
         viewModelScope.launch {
             val matchingBookmark = findBookmarkForDomain(finalUrl)
             if (matchingBookmark != null && matchingBookmark.sniffMode.isNotEmpty()) {
@@ -471,10 +472,18 @@ class BrowserViewModel @Inject constructor(
                 }
                 mode?.let {
                     _state.update { state -> state.copy(sniffMode = it) }
-                    addLog("应用站点嗅探模式: ${it.label}")
+                    addLog("应用书签嗅探模式: ${it.label}")
+                }
+            } else {
+                // 无书签绑定时，尝试站点配置的默认嗅探模式
+                val siteMode = _state.value.siteConfig?.sniffMode?.let { name ->
+                    try { SniffMode.valueOf(name) } catch (_: Exception) { null }
+                }
+                if (siteMode != null) {
+                    _state.update { state -> state.copy(sniffMode = siteMode) }
+                    addLog("应用站点嗅探模式: ${siteMode.label}")
                 }
             }
-            // 无绑定时保留用户当前选择的模式，不重置
         }
     }
 

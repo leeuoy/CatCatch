@@ -122,6 +122,9 @@ import com.catcatch.util.PermissionUtil
 /**
  * 浏览器页面
  */
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 @Composable
 fun BrowserScreen(
     viewModel: BrowserViewModel = hiltViewModel()
@@ -335,7 +338,8 @@ fun BrowserScreen(
                     activeTabId = state.activeTabId,
                     snifferScript = snifferScript,
                     viewModel = viewModel,
-                    chromeHandlers = chromeHandlers
+                    chromeHandlers = chromeHandlers,
+                    siteConfig = state.siteConfig
                 )
 
                 // 新标签页遮罩
@@ -1760,7 +1764,8 @@ private fun CatCatchWebView(
     activeTabId: String,
     snifferScript: String,
     viewModel: BrowserViewModel,
-    chromeHandlers: BrowserChromeHandlers
+    chromeHandlers: BrowserChromeHandlers,
+    siteConfig: com.catcatch.ui.browser.model.SiteConfig? = null
 ) {
     val webViews = remember { mutableMapOf<String, WebView>() }
     val context = LocalContext.current
@@ -1805,7 +1810,7 @@ private fun CatCatchWebView(
 
             for (tab in tabs) {
                 if (tab.id !in webViews && tab.url.isNotEmpty()) {
-                    val webView = createWebView(context, tab.id, snifferScript, viewModel, chromeHandlers)
+                    val webView = createWebView(context, tab.id, snifferScript, viewModel, chromeHandlers, siteConfig)
                     webViews[tab.id] = webView
                     container.addView(webView)
                 }
@@ -1851,7 +1856,8 @@ private fun createWebView(
     tabId: String,
     snifferScript: String,
     viewModel: BrowserViewModel,
-    chromeHandlers: BrowserChromeHandlers
+    chromeHandlers: BrowserChromeHandlers,
+    siteConfig: com.catcatch.ui.browser.model.SiteConfig? = null
 ): WebView {
     return WebView(context).apply {
         settings.apply {
@@ -1866,8 +1872,11 @@ private fun createWebView(
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = android.webkit.WebSettings.getDefaultUserAgent(context)
-                .replace("; wv)", ")")
+            userAgentString = if (siteConfig?.useDesktopUA == true) {
+                DESKTOP_USER_AGENT
+            } else {
+                android.webkit.WebSettings.getDefaultUserAgent(context).replace("; wv)", ")")
+            }
         }
 
         // 启用 Cookie 管理，保持浏览态与下载态一致
@@ -1976,7 +1985,8 @@ private fun createWebView(
                 view: WebView, request: WebResourceRequest
             ): Boolean {
                 val requestUrl = request.url.toString()
-                if (SiteConfigs.isAdUrl(requestUrl)) {
+                // 根据站点配置决定是否拦截广告（默认拦截）
+                if (viewModel.state.value.siteConfig?.blockAds != false && SiteConfigs.isAdUrl(requestUrl)) {
                     viewModel.addLog("拦截广告: ${requestUrl.take(50)}...")
                     return true
                 }

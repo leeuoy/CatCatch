@@ -145,13 +145,17 @@ enum class SniffSource(val label: String) {
 
 /**
  * 网站配置
+ * 定义站点级别的行为规则，优先级低于书签绑定
  */
 data class SiteConfig(
     val domain: String,
     val name: String,
-    val useIndexFilter: Boolean = false,
-    val autoPlay: Boolean = false,
-    val blockAds: Boolean = false
+    val sniffMode: String? = null,         // 默认嗅探模式名称（null=跟随全局）
+    val useDesktopUA: Boolean = false,     // 使用桌面 UA
+    val blockAds: Boolean = true,          // 拦截广告
+    val useIndexFilter: Boolean = false,   // 过滤 index 型 URL
+    val autoPlay: Boolean = false,         // 自动播放
+    val extraHeaders: Map<String, String> = emptyMap()  // 额外请求头
 )
 
 /**
