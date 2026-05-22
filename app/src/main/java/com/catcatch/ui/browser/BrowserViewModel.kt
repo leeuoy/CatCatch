@@ -661,12 +661,19 @@ class BrowserViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val fileName = getUniqueFileName(link.fileName.ifEmpty { generateFileName(link.url) }, currentDownloadDir)
+                // 补充 Cookie：嗅探时可能未携带，添加任务时从 CookieManager 实时提取
+                val enrichedHeaders = link.headers.toMutableMap().apply {
+                    if (!containsKey("cookie")) {
+                        val cookie = android.webkit.CookieManager.getInstance().getCookie(link.selectedUrl)
+                        if (!cookie.isNullOrEmpty()) put("cookie", cookie)
+                    }
+                }
 
                 val taskId = repository.addTask(
                     url = link.selectedUrl,
                     outputName = fileName,
                     outputDir = currentDownloadDir,
-                    headers = link.headers
+                    headers = enrichedHeaders
                 )
 
                 DownloadService.start(context, taskId)
@@ -893,11 +900,17 @@ class BrowserViewModel @Inject constructor(
                         link.fileName.ifEmpty { generateFileName(link.url) },
                         currentDownloadDir
                     )
+                    val enrichedHeaders = link.headers.toMutableMap().apply {
+                        if (!containsKey("cookie")) {
+                            val cookie = android.webkit.CookieManager.getInstance().getCookie(link.selectedUrl)
+                            if (!cookie.isNullOrEmpty()) put("cookie", cookie)
+                        }
+                    }
                     val taskId = repository.addTask(
                         url = link.selectedUrl,
                         outputName = fileName,
                         outputDir = currentDownloadDir,
-                        headers = link.headers
+                        headers = enrichedHeaders
                     )
                     DownloadService.start(context, taskId)
                     addedCount++
@@ -1051,7 +1064,15 @@ class BrowserViewModel @Inject constructor(
         return try {
             val uri = java.net.URI(url)
             val origin = "${uri.scheme}://${uri.host}"
-            mapOf("origin" to origin, "referer" to origin)
+            buildMap {
+                put("origin", origin)
+                put("referer", origin)
+                // 从 WebView CookieManager 提取会话 Cookie
+                val cookie = android.webkit.CookieManager.getInstance().getCookie(url)
+                if (!cookie.isNullOrEmpty()) {
+                    put("cookie", cookie)
+                }
+            }
         } catch (e: Exception) {
             emptyMap()
         }

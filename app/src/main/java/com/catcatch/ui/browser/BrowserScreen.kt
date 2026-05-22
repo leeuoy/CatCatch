@@ -1870,6 +1870,11 @@ private fun createWebView(
                 .replace("; wv)", ")")
         }
 
+        // 启用 Cookie 管理，保持浏览态与下载态一致
+        val cookieManager = android.webkit.CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(this@apply, true)
+
         addJavascriptInterface(
             SnifferBridge(
                 m3u8FoundCallback = { m3u8Url, headers ->
