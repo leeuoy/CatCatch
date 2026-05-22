@@ -406,6 +406,16 @@ private fun resolveFileUri(context: android.content.Context, task: DownloadTask)
         return fileToUri(context, outputFile, "outputDir+displayName")
     }
 
+    // 3b. /mnt/media_rw 回退（部分设备 SD 卡的 FUSE 底层路径）
+    val mntPath = outputDir.replace("/storage/", "/mnt/media_rw/")
+    if (mntPath != outputDir) {
+        val mntFile = File(mntPath, displayName)
+        android.util.Log.d(TAG, "mnt/media_rw: ${mntFile.absolutePath}, exists=${mntFile.exists()}")
+        if (mntFile.exists()) {
+            return fileToUri(context, mntFile, "mnt/media_rw")
+        }
+    }
+
     // 4. 从 SAF 树目录按文件名搜索（兼容旧任务 savedPath 仅文件名的情况）
     val safResult = searchFileInSafTree(context, outputDir, displayName)
     if (safResult != null) {
@@ -447,39 +457,76 @@ private fun fileToUri(context: android.content.Context, file: File, source: Stri
  * 用于恢复旧任务中丢失的 SAF 文件 URI
  */
 private fun searchFileInSafTree(context: android.content.Context, outputDir: String, fileName: String): android.net.Uri? {
-    try {
-        // outputDir 可能是 content:// URI 或物理路径
-        val treeUri = if (outputDir.startsWith("content://")) {
-            android.net.Uri.parse(outputDir)
-        } else {
-            // 尝试从物理路径构造 SAF tree URI
-            val (volumeId, internalPath) = extractVolumeAndPath(outputDir)
-                ?: run {
-                    android.util.Log.d(TAG, "SAF 搜索: 无法从路径提取 volumeId: $outputDir")
-                    return null
-                }
-            val docId = if (internalPath.isEmpty()) "$volumeId:" else "$volumeId:$internalPath"
-            android.provider.DocumentsContract.buildDocumentUri(
-                "com.android.externalstorage.documents", docId
-            )
-        }
+    // 收集所有待搜索的 SAF 树 URI
+    val treeUris = mutableListOf<android.net.Uri>()
 
-        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri,
+    // 1. 从 outputDir 构造
+    if (outputDir.startsWith("content://")) {
+        treeUris.add(android.net.Uri.parse(outputDir))
+    } else {
+        val volumeInfo = extractVolumeAndPath(outputDir)
+        if (volumeInfo != null) {
+            val (volumeId, internalPath) = volumeInfo
+            val treeDocId = if (internalPath.isEmpty()) volumeId else "$volumeId:$internalPath"
+            // 手动构造 tree URI（兼容性优于 DocumentsContract.buildTreeUri）
+            val treeUri = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/$treeDocId")
+            treeUris.add(treeUri)
+            android.util.Log.d(TAG, "SAF tree URI 构造: volumeId=$volumeId, internalPath=$internalPath, treeUri=$treeUri")
+        }
+    }
+
+    // 2. 从持久化 URI 权限中收集
+    try {
+        val persistedUris = context.contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }
+            .map { it.uri }
+        treeUris.addAll(persistedUris)
+        android.util.Log.d(TAG, "SAF 持久化 URI: ${persistedUris.size} 个")
+    } catch (e: Exception) {
+        android.util.Log.w(TAG, "获取持久化 URI 失败: ${e.message}")
+    }
+
+    // 搜索每个树
+    for (treeUri in treeUris.distinct()) {
+        val result = searchInTree(context, treeUri, fileName)
+        if (result != null) return result
+    }
+    return null
+}
+
+private fun searchInTree(context: android.content.Context, treeUri: android.net.Uri, fileName: String): android.net.Uri? {
+    try {
+        // 提取 tree document ID：从 URI path 中获取（兼容手动构造的 tree URI）
+        val treeDocId = try {
             android.provider.DocumentsContract.getDocumentId(treeUri)
+        } catch (_: Exception) {
+            // 手动构造的 tree URI，从 path 提取
+            treeUri.path?.substringAfterLast("/tree/")?.substringAfterLast("/")
+                ?: treeUri.lastPathSegment
+                ?: return null
+        }
+        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri, treeDocId
         )
-        android.util.Log.d(TAG, "SAF 搜索: treeUri=$treeUri, docId=${android.provider.DocumentsContract.getDocumentId(treeUri)}, 目标=$fileName")
+        android.util.Log.d(TAG, "SAF 搜索: treeUri=$treeUri, treeDocId=$treeDocId, 目标=$fileName")
 
         val resolver = context.contentResolver
         resolver.query(childrenUri, arrayOf(
             android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
         ), null, null, null)?.use { cursor ->
             val idIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
             while (cursor.moveToNext()) {
                 val name = cursor.getString(nameIdx) ?: continue
-                if (name == fileName || name == "$fileName.mp4" || name == "$fileName.ts") {
+                val mime = cursor.getString(mimeIdx) ?: ""
+                // 跳过子目录，只匹配文件
+                if (mime == "vnd.android.document/directory") continue
+                if (name == fileName || name == "$fileName.mp4" || name == "$fileName.ts" ||
+                    (name.endsWith(".mp4") && name.contains(fileName.removeSuffix(".mp4")))
+                ) {
                     val docId = cursor.getString(idIdx)
                     val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                     android.util.Log.i(TAG, "SAF 搜索匹配: name=$name, uri=$uri")
@@ -487,9 +534,8 @@ private fun searchFileInSafTree(context: android.content.Context, outputDir: Str
                 }
             }
         }
-        android.util.Log.d(TAG, "SAF 搜索: 未找到匹配文件")
     } catch (e: Exception) {
-        android.util.Log.w(TAG, "SAF 搜索异常: ${e.message}")
+        android.util.Log.d(TAG, "SAF 搜索树失败 (${treeUri}): ${e.message}")
     }
     return null
 }
