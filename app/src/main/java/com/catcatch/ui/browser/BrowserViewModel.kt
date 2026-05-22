@@ -293,7 +293,14 @@ class BrowserViewModel @Inject constructor(
     fun switchTab(tabId: String) {
         _state.update { state ->
             val tab = state.tabs.find { it.id == tabId } ?: return@update state
+            // 切换到浏览标签时标记加载中，确保加载遮罩立即显示，避免白屏
+            val updatedTabs = if (!tab.isNewTab && tab.url.isNotEmpty()) {
+                state.tabs.map { if (it.id == tabId) it.copy(isLoading = true) else it }
+            } else {
+                state.tabs
+            }
             state.copy(
+                tabs = updatedTabs,
                 activeTabId = tabId,
                 mode = if (tab.isNewTab) BrowserMode.NEW_TAB else BrowserMode.BROWSING,
                 isTabManagerOpen = false,

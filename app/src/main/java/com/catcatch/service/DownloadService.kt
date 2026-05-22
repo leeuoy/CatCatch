@@ -521,7 +521,7 @@ class DownloadService : Service() {
                     downloaded += bytesRead
                     if (contentLength > 0) {
                         val progress = downloaded.toFloat() / contentLength
-                        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, progress = progress, downloaded = 0)
+                        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, progress = progress)
                     }
                 }
             }

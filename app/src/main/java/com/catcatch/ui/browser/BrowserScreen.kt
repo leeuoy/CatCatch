@@ -1841,10 +1841,12 @@ private fun CatCatchWebView(
                 }
             }
 
-            // 可见性管理：活跃标签显示，其余隐藏
+            // 可见性管理：活跃标签加载完成后显示，其余隐藏
+            val activeTab = tabs.find { it.id == activeTabId }
             for ((id, view) in webViews) {
                 if (id == activeTabId) {
-                    view.visibility = android.view.View.VISIBLE
+                    // 加载中的标签保持 INVISIBLE，由加载遮罩覆盖；加载完成后再显示
+                    view.visibility = if (activeTab?.isLoading != true) android.view.View.VISIBLE else android.view.View.INVISIBLE
                     container.bringChildToFront(view)
                 } else {
                     view.visibility = android.view.View.GONE
