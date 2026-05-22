@@ -348,7 +348,7 @@ fun BrowserScreen(
                     siteConfig = state.siteConfig
                 )
 
-                // 新标签页遮罩
+                // 新标签页遮罩 + WebView 加载占位
                 if (state.mode != BrowserMode.BROWSING) {
                     Box(
                         modifier = Modifier
@@ -360,6 +360,24 @@ fun BrowserScreen(
                             onBookmarkClick = { url -> viewModel.loadUrl(url) },
                             onBookmarkDelete = { url -> viewModel.removeBookmark(url) }
                         )
+                    }
+                } else if (state.isLoading) {
+                    // WebView 加载中时显示占位，避免白屏
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "页面加载中...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -1817,15 +1835,21 @@ private fun CatCatchWebView(
             for (tab in tabs) {
                 if (tab.id !in webViews && tab.url.isNotEmpty()) {
                     val webView = createWebView(context, tab.id, snifferScript, viewModel, chromeHandlers, siteConfig)
+                    webView.visibility = android.view.View.INVISIBLE  // 先隐藏，加载完成后显示
                     webViews[tab.id] = webView
                     container.addView(webView)
                 }
             }
 
+            // 可见性管理：活跃标签显示，其余隐藏
             for ((id, view) in webViews) {
-                view.visibility = if (id == activeTabId) android.view.View.VISIBLE else android.view.View.GONE
+                if (id == activeTabId) {
+                    view.visibility = android.view.View.VISIBLE
+                    container.bringChildToFront(view)
+                } else {
+                    view.visibility = android.view.View.GONE
+                }
             }
-            webViews[activeTabId]?.let { container.bringChildToFront(it) }
 
             val toRemove = webViews.keys.filter { it !in tabIds }
             for (id in toRemove) {
@@ -2034,6 +2058,10 @@ private fun createWebView(
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                // 仅当前活跃标签加载完成后显示，避免后台标签覆盖
+                if (tabId == viewModel.state.value.activeTabId) {
+                    view.visibility = android.view.View.VISIBLE
+                }
                 url?.let { viewModel.onPageFinished(it, tabId) }
                 viewModel.updateNavigationState(view.canGoBack(), view.canGoForward(), tabId)
                 view.title?.let { viewModel.onPageTitleChanged(it, tabId) }
