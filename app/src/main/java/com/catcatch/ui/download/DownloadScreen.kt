@@ -406,7 +406,14 @@ private fun resolveFileUri(context: android.content.Context, task: DownloadTask)
         return fileToUri(context, outputFile, "outputDir+displayName")
     }
 
-    // 4. 内部缓存目录（SAF 模式下载时的中转目录，可能未被清理）
+    // 4. 从 SAF 树目录按文件名搜索（兼容旧任务 savedPath 仅文件名的情况）
+    val safResult = searchFileInSafTree(context, outputDir, displayName)
+    if (safResult != null) {
+        android.util.Log.i(TAG, "SAF 搜索找到: $safResult")
+        return safResult
+    }
+
+    // 5. 内部缓存目录（SAF 模式下载时的中转目录，可能未被清理）
     val cacheDirs = listOfNotNull(
         context.getExternalFilesDir("transcode"),
         File(context.cacheDir, "downloads")
@@ -433,6 +440,69 @@ private fun fileToUri(context: android.content.Context, file: File, source: Stri
         android.util.Log.w(TAG, "[$source] FileProvider 失败，回退 file:// URI: ${e.message}")
         android.net.Uri.fromFile(file)
     }
+}
+
+/**
+ * 从 SAF 树目录按文件名搜索文件
+ * 用于恢复旧任务中丢失的 SAF 文件 URI
+ */
+private fun searchFileInSafTree(context: android.content.Context, outputDir: String, fileName: String): android.net.Uri? {
+    try {
+        // outputDir 可能是 content:// URI 或物理路径
+        val treeUri = if (outputDir.startsWith("content://")) {
+            android.net.Uri.parse(outputDir)
+        } else {
+            // 尝试从物理路径构造 SAF tree URI
+            val volumeId = extractVolumeId(outputDir)
+            if (volumeId == null) {
+                android.util.Log.d(TAG, "SAF 搜索: 无法从路径提取 volumeId: $outputDir")
+                return null
+            }
+            val internalPath = outputDir.substringAfter(":").removeSuffix("/")
+            val docId = if (internalPath.isEmpty()) "$volumeId:" else "$volumeId:$internalPath"
+            android.provider.DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", docId
+            )
+        }
+
+        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            android.provider.DocumentsContract.getDocumentId(treeUri)
+        )
+        android.util.Log.d(TAG, "SAF 搜索: treeUri=$treeUri, childrenUri=$childrenUri, 目标=$fileName")
+
+        val resolver = context.contentResolver
+        resolver.query(childrenUri, arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        ), null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameIdx) ?: continue
+                if (name == fileName || name == "$fileName.mp4" || name == "$fileName.ts") {
+                    val docId = cursor.getString(idIdx)
+                    val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    android.util.Log.i(TAG, "SAF 搜索匹配: name=$name, uri=$uri")
+                    return uri
+                }
+            }
+        }
+        android.util.Log.d(TAG, "SAF 搜索: 未找到匹配文件")
+    } catch (e: Exception) {
+        android.util.Log.w(TAG, "SAF 搜索异常: ${e.message}")
+    }
+    return null
+}
+
+/**
+ * 从物理路径提取 SAF volumeId
+ * /storage/emulated/0/... → primary
+ * /storage/3A43-B30F/... → 3A43-B30F
+ */
+private fun extractVolumeId(path: String): String? {
+    val match = Regex("^/storage/([^/]+)/").find(path) ?: return null
+    return match.groupValues[1]
 }
 
 /**
