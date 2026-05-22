@@ -186,6 +186,18 @@ class BrowserViewModel @Inject constructor(
                 _bookmarks.value = list
             }
         }
+        // 修复旧书签的 Google S2 favicon URL（迁移至 DuckDuckGo）
+        viewModelScope.launch {
+            val bookmarks = bookmarkDao.getAllOnce()
+            for (bm in bookmarks) {
+                if (bm.faviconUrl.contains("googleusercontent.com/s2/favicons")) {
+                    val newUrl = generateFaviconUrl(bm.url)
+                    if (newUrl.isNotEmpty()) {
+                        bookmarkDao.updateFavicon(bm.id, newUrl)
+                    }
+                }
+            }
+        }
         // 加载下载目录配置
         viewModelScope.launch {
             settingsRepository.downloadDir.collect { dir ->
@@ -1166,7 +1178,7 @@ class BrowserViewModel @Inject constructor(
         return try {
             val uri = Uri.parse(url)
             val host = uri.host ?: return ""
-            "https://s2.googleusercontent.com/s2/favicons?domain=$host&sz=64"
+            "https://icons.duckduckgo.com/ip3/$host.ico"
         } catch (e: Exception) {
             ""
         }

@@ -20,7 +20,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -272,6 +274,19 @@ fun BrowserScreen(
         if (state.error != null) {
             kotlinx.coroutines.delay(3000)
             viewModel.clearError()
+        }
+    }
+
+    // 返回键处理：优先关闭覆盖层，再处理浏览器导航
+    BackHandler(enabled = true) {
+        when {
+            state.isSnifferPanelOpen -> viewModel.closeSnifferPanel()
+            state.linkContextMenuUrl != null -> viewModel.dismissLinkContextMenu()
+            state.isBookmarkManagerOpen -> viewModel.closeBookmarkManager()
+            state.isTabManagerOpen -> viewModel.closeTabManager()
+            state.mode == BrowserMode.BROWSING && state.canGoBack -> viewModel.goBack()
+            state.mode == BrowserMode.BROWSING -> viewModel.goHome()
+            else -> Toast.makeText(context, "没有上一页了", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -562,7 +577,7 @@ fun BrowserScreen(
                         onBookmarkDelete = { id -> viewModel.removeBookmarkById(id) },
                         onBookmarksDelete = { ids -> viewModel.deleteSelectedBookmarks(ids) },
                         onBookmarkAdd = { title, url -> viewModel.addBookmark(title, url) },
-                        onBookmarkSniffModeChange = { id, mode -> viewModel.updateBookmarkSniffMode(id, mode) }
+                        onBookmarkOpenInNewTab = { url -> viewModel.openLinkInNewTab(url) }
                     )
                 }
             }
@@ -1073,7 +1088,7 @@ private fun BookmarkManagerPanel(
     onBookmarkDelete: (Long) -> Unit,
     onBookmarksDelete: (Set<Long>) -> Unit,
     onBookmarkAdd: (String, String) -> Unit,
-    onBookmarkSniffModeChange: (Long, SniffMode?) -> Unit
+    onBookmarkOpenInNewTab: (String) -> Unit
 ) {
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
@@ -1206,7 +1221,7 @@ private fun BookmarkManagerPanel(
                             }
                         },
                         onDelete = { onBookmarkDelete(bookmark.id) },
-                        onSniffModeChange = onBookmarkSniffModeChange
+                        onOpenInNewTab = { onBookmarkOpenInNewTab(bookmark.url) }
                     )
                 }
             }
@@ -1321,146 +1336,133 @@ private fun BookmarkItem(
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onDelete: () -> Unit,
-    onSniffModeChange: (Long, SniffMode?) -> Unit
+    onOpenInNewTab: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .clickable { onClick() }
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 多选框（多选模式下显示）
-        if (isSelectionMode) {
-            Checkbox(
-                checked = isSelected,
-                onCheckedChange = { onClick() },
-                modifier = Modifier.padding(end = 8.dp)
-            )
-        }
+    var showContextMenu by remember { mutableStateOf(false) }
 
-        // Favicon
-        Box(
+    Box {
+        Row(
             modifier = Modifier
-                .size(40.dp)
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surface),
-            contentAlignment = Alignment.Center
-        ) {
-            if (bookmark.faviconUrl.isNotEmpty()) {
-                AsyncImage(
-                    model = bookmark.faviconUrl,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceVariant
                 )
-            } else {
-                val host = try {
-                    android.net.Uri.parse(bookmark.url).host?.take(1)?.uppercase() ?: ""
-                } catch (e: Exception) {
-                    ""
-                }
-                if (host.isNotEmpty()) {
-                    Text(
-                        text = host,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { if (!isSelectionMode) showContextMenu = true }
+                )
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 多选框（多选模式下显示）
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+            }
+
+            // Favicon
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                if (bookmark.faviconUrl.isNotEmpty()) {
+                    AsyncImage(
+                        model = bookmark.faviconUrl,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
                     )
                 } else {
-                    Icon(
-                        Icons.Default.Public,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        // 书签信息
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                bookmark.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                bookmark.url,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                else MaterialTheme.colorScheme.outline
-            )
-        }
-
-        // 嗅探模式选择下拉菜单
-        if (!isSelectionMode) {
-            var sniffModeDropdownExpanded by remember { mutableStateOf(false) }
-            Box {
-                AssistChip(
-                    onClick = { sniffModeDropdownExpanded = true },
-                    label = {
+                    val host = try {
+                        android.net.Uri.parse(bookmark.url).host?.take(1)?.uppercase() ?: ""
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    if (host.isNotEmpty()) {
                         Text(
-                            if (bookmark.sniffMode.isNotEmpty()) {
-                                try { SniffMode.valueOf(bookmark.sniffMode).label } catch (_: Exception) { "默认" }
-                            } else "默认",
-                            style = MaterialTheme.typography.labelSmall
+                            text = host,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                    }
-                )
-                DropdownMenu(
-                    expanded = sniffModeDropdownExpanded,
-                    onDismissRequest = { sniffModeDropdownExpanded = false }
-                ) {
-                    // 默认选项（清除绑定，使用默认 AUTO）
-                    DropdownMenuItem(
-                        text = { Text("默认") },
-                        onClick = {
-                            onSniffModeChange(bookmark.id, null)
-                            sniffModeDropdownExpanded = false
-                        }
-                    )
-                    // 各种嗅探模式
-                    SniffMode.entries.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text(mode.label) },
-                            onClick = {
-                                onSniffModeChange(bookmark.id, mode)
-                                sniffModeDropdownExpanded = false
-                            }
+                    } else {
+                        Icon(
+                            Icons.Default.Public,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
-        }
 
-        // 删除按钮（非选择模式时显示）
-        if (!isSelectionMode) {
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    Icons.Default.Close,
-                    "删除",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.error
+            Spacer(modifier = Modifier.width(12.dp))
+
+            // 书签信息
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    bookmark.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    bookmark.url,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                    else MaterialTheme.colorScheme.outline
                 )
             }
+
+            // 删除按钮（非选择模式时显示）
+            if (!isSelectionMode) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        "删除",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        // 长按弹出菜单
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("在新窗口打开") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onOpenInNewTab()
+                }
+            )
         }
     }
 }
