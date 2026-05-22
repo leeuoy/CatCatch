@@ -453,12 +453,11 @@ private fun searchFileInSafTree(context: android.content.Context, outputDir: Str
             android.net.Uri.parse(outputDir)
         } else {
             // 尝试从物理路径构造 SAF tree URI
-            val volumeId = extractVolumeId(outputDir)
-            if (volumeId == null) {
-                android.util.Log.d(TAG, "SAF 搜索: 无法从路径提取 volumeId: $outputDir")
-                return null
-            }
-            val internalPath = outputDir.substringAfter(":").removeSuffix("/")
+            val (volumeId, internalPath) = extractVolumeAndPath(outputDir)
+                ?: run {
+                    android.util.Log.d(TAG, "SAF 搜索: 无法从路径提取 volumeId: $outputDir")
+                    return null
+                }
             val docId = if (internalPath.isEmpty()) "$volumeId:" else "$volumeId:$internalPath"
             android.provider.DocumentsContract.buildDocumentUri(
                 "com.android.externalstorage.documents", docId
@@ -469,7 +468,7 @@ private fun searchFileInSafTree(context: android.content.Context, outputDir: Str
             treeUri,
             android.provider.DocumentsContract.getDocumentId(treeUri)
         )
-        android.util.Log.d(TAG, "SAF 搜索: treeUri=$treeUri, childrenUri=$childrenUri, 目标=$fileName")
+        android.util.Log.d(TAG, "SAF 搜索: treeUri=$treeUri, docId=${android.provider.DocumentsContract.getDocumentId(treeUri)}, 目标=$fileName")
 
         val resolver = context.contentResolver
         resolver.query(childrenUri, arrayOf(
@@ -496,13 +495,15 @@ private fun searchFileInSafTree(context: android.content.Context, outputDir: Str
 }
 
 /**
- * 从物理路径提取 SAF volumeId
- * /storage/emulated/0/... → primary
- * /storage/3A43-B30F/... → 3A43-B30F
+ * 从物理路径提取 SAF volumeId 和内部路径
+ * /storage/emulated/0/Download → (primary, Download)
+ * /storage/3A43-B30F/522 → (3A43-B30F, 522)
  */
-private fun extractVolumeId(path: String): String? {
-    val match = Regex("^/storage/([^/]+)/").find(path) ?: return null
-    return match.groupValues[1]
+private fun extractVolumeAndPath(path: String): Pair<String, String>? {
+    val match = Regex("^/storage/([^/]+)/?(.*)").find(path) ?: return null
+    val volumeId = if (match.groupValues[1] == "emulated/0") "primary" else match.groupValues[1]
+    val internalPath = match.groupValues[2]
+    return Pair(volumeId, internalPath)
 }
 
 /**
