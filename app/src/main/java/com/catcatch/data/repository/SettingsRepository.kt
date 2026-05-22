@@ -53,6 +53,10 @@ class SettingsRepository(
         it[AppPreferences.BROWSER_SSL_STRICT] ?: AppPreferences.DEFAULT_BROWSER_SSL_STRICT
     }
 
+    val minVideoDuration: Flow<Int> = dataStore.data.map {
+        it[AppPreferences.MIN_VIDEO_DURATION] ?: AppPreferences.DEFAULT_MIN_VIDEO_DURATION
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -103,5 +107,9 @@ class SettingsRepository(
 
     suspend fun setBrowserSslStrict(value: Boolean) {
         dataStore.edit { it[AppPreferences.BROWSER_SSL_STRICT] = value }
+    }
+
+    suspend fun setMinVideoDuration(value: Int) {
+        dataStore.edit { it[AppPreferences.MIN_VIDEO_DURATION] = value }
     }
 }

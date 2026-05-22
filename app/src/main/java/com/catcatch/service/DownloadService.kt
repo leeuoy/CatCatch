@@ -79,6 +79,9 @@ class DownloadService : Service() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var okHttpClient: okhttp3.OkHttpClient
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeTasks = ConcurrentHashMap<Long, Job>()
     private val taskQueue = LinkedHashSet<Long>()
@@ -187,6 +190,12 @@ class DownloadService : Service() {
                 taskId, TaskStatus.DOWNLOADING,
                 duration = 0.0, resolution = "", fileSize = 0
             )
+
+            // 直链媒体文件（MP4/MPD/FLV）：单文件直接下载，跳过 M3U8 解析
+            if (isDirectMediaUrl(task.url)) {
+                downloadDirectFile(taskId, task)
+                return
+            }
 
             // 解析 M3U8
             val m3u8Result = repository.parseM3U8(task.url, task.headers)
@@ -441,6 +450,94 @@ class DownloadService : Service() {
         } catch (e: Exception) {
             repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = e.message ?: "未知错误")
         }
+    }
+
+    private fun isDirectMediaUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".mp4") || lower.contains(".mpd") || lower.contains(".flv")
+    }
+
+    /**
+     * 直链媒体文件下载（MP4/MPD/FLV），单文件 HTTP 下载，无需解析/合并/转码
+     */
+    private suspend fun downloadDirectFile(taskId: Long, task: com.catcatch.domain.model.DownloadTask) {
+        val taskTag = "DownloadService"
+        val safUriString = settingsRepository.downloadDirUri.first()
+        val useSaf = settingsRepository.useDirPicker.first() && safUriString != null
+
+        val outputFile = if (useSaf) {
+            val transcodeDir = getExternalFilesDir("transcode")
+            val dir = transcodeDir ?: File(cacheDir, "downloads")
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, task.outputName)
+        } else {
+            val dir = File(task.outputDir)
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, task.outputName)
+        }
+
+        // 断点续传：已有非空文件直接视为完成
+        if (outputFile.exists() && outputFile.length() > 0) {
+            Log.i(taskTag, "[$taskId] 直链文件已存在，跳过下载: ${outputFile.absolutePath}")
+            val savedPath = if (useSaf) {
+                copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+            } else {
+                outputFile.absolutePath
+            }
+            repository.updateTaskStatus(
+                taskId, TaskStatus.COMPLETED,
+                progress = 1f, downloaded = 1, total = 1,
+                message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+            )
+            return
+        }
+
+        Log.i(taskTag, "[$taskId] 直链下载: ${task.url}")
+
+        val requestBuilder = okhttp3.Request.Builder().url(task.url)
+        task.headers.forEach { (key, value) -> requestBuilder.addHeader(key, value) }
+        val response = okHttpClient.newCall(requestBuilder.build()).execute()
+
+        if (!response.isSuccessful) {
+            repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = "HTTP ${response.code}")
+            return
+        }
+
+        val body = response.body ?: run {
+            repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = "响应体为空")
+            return
+        }
+
+        val contentLength = body.contentLength()
+        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, total = 1)
+
+        body.byteStream().use { input ->
+            java.io.FileOutputStream(outputFile).use { output ->
+                val buffer = ByteArray(8192)
+                var downloaded = 0L
+                var bytesRead: Int
+                while (input.read(buffer).also { bytesRead = it } != -1) {
+                    output.write(buffer, 0, bytesRead)
+                    downloaded += bytesRead
+                    if (contentLength > 0) {
+                        val progress = downloaded.toFloat() / contentLength
+                        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, progress = progress, downloaded = 0)
+                    }
+                }
+            }
+        }
+
+        val savedPath = if (useSaf) {
+            copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+        } else {
+            outputFile.absolutePath
+        }
+        repository.updateTaskStatus(
+            taskId, TaskStatus.COMPLETED,
+            progress = 1f, downloaded = 1, total = 1,
+            message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+        )
+        Log.i(taskTag, "[$taskId] 直链下载完成: $savedPath")
     }
 
     /**

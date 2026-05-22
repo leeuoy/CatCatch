@@ -1,6 +1,7 @@
 /**
- * CatCatch M3U8 嗅探脚本
- * 支持多种嗅探模式：AUTO / NETWORK / DOM / DEEP_SCAN
+ * CatCatch 媒体嗅探脚本
+ * 支持 M3U8/DASH/MP4/FLV 等多种媒体格式
+ * 支持多种嗅探模式：AUTO / NETWORK / DOM / DEEP_SCAN / DISGUISE
  */
 (function() {
     'use strict';
@@ -8,6 +9,7 @@
     // ==================== 配置 ====================
     const CONFIG = {
         AD_KEYWORDS: ['ad', 'ads', 'adv', 'advertisement', 'silent-basis'],
+        MEDIA_EXTENSIONS: ['.m3u8', '.mpd', '.mp4', '.flv'],
         LOG_PREFIX: '[CatCatch]',
         MAX_LOG_LINES: 100,
         MAX_VALUE_LENGTH: 10000,
@@ -45,6 +47,12 @@
     function isAdUrl(url) {
         const lowerUrl = url.toLowerCase();
         return CONFIG.AD_KEYWORDS.some(kw => lowerUrl.includes(kw));
+    }
+
+    function isMediaUrl(url) {
+        if (!url) return false;
+        const lower = url.toLowerCase();
+        return CONFIG.MEDIA_EXTENSIONS.some(ext => lower.includes(ext));
     }
 
     function extractHeaders(inputHeaders) {
@@ -100,15 +108,15 @@
     function extractM3u8Urls(text, foundUrls) {
         if (!text || text.length > CONFIG.MAX_VALUE_LENGTH) return;
         const patterns = [
-            /https?:\/\/[^\s"'`<>]+\.m3u8[^\s"'`<>]*/gi,
-            /["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/gi
+            /https?:\/\/[^\s"'`<>]+\.(?:m3u8|mpd|mp4|flv)[^\s"'`<>]*/gi,
+            /["'](https?:\/\/[^"']+\.(?:m3u8|mpd|mp4|flv)[^"']*)["']/gi
         ];
         patterns.forEach(pattern => {
             const matches = text.match(pattern);
             if (matches) {
                 matches.forEach(url => {
                     url = url.replace(/^["']|["']$/g, '').replace(/[;,\)\]}\>'"`]+$/, '');
-                    if (url.includes('.m3u8')) foundUrls.add(url);
+                    if (isMediaUrl(url)) foundUrls.add(url);
                 });
             }
         });
@@ -135,9 +143,14 @@
             this.addEventListener('load', function() {
                 try {
                     const urlStr = String(url);
-                    if (urlStr.includes('.m3u8')) {
+                    if (isMediaUrl(urlStr)) {
                         const headers = buildHeaders(urlStr, this._catcatchHeaders || {});
-                        if (typeof this.responseText === 'string' && this.responseText.includes('#EXTM3U')) {
+                        // M3U8 需要验证内容
+                        if (urlStr.includes('.m3u8')) {
+                            if (typeof this.responseText === 'string' && this.responseText.includes('#EXTM3U')) {
+                                notifyM3u8Found(urlStr, headers);
+                            }
+                        } else {
                             notifyM3u8Found(urlStr, headers);
                         }
                     }
@@ -156,20 +169,27 @@
                 try {
                     const headers = buildHeaders(url, requestHeaders);
 
-                    // 快速路径：URL 包含 .m3u8
-                    if (url.includes('.m3u8')) {
-                        response.clone().text().then(text => {
-                            if (text.includes('#EXTM3U')) {
-                                notifyM3u8Found(url, headers);
-                            }
-                        }).catch(() => {});
+                    // 快速路径：URL 包含媒体扩展名
+                    if (isMediaUrl(url)) {
+                        // M3U8 需要验证内容
+                        if (url.includes('.m3u8')) {
+                            response.clone().text().then(text => {
+                                if (text.includes('#EXTM3U')) {
+                                    notifyM3u8Found(url, headers);
+                                }
+                            }).catch(() => {});
+                        } else {
+                            notifyM3u8Found(url, headers);
+                        }
                     }
-                    // 慢速路径：检查所有响应内容（捕获动态 URL）
+                    // 慢速路径：检查 Content-Type
                     else {
                         const contentType = response.headers.get('content-type') || '';
                         if (contentType.includes('mpegurl') ||
                             contentType.includes('mp2t') ||
-                            contentType.includes('x-mpegURL')) {
+                            contentType.includes('x-mpegURL') ||
+                            contentType.includes('dash+xml') ||
+                            contentType.includes('video/mp4')) {
                             notifyM3u8Found(url, headers);
                         }
                     }
@@ -185,7 +205,7 @@
             if (tagName.toLowerCase() === 'script') {
                 const originalSetAttribute = element.setAttribute;
                 element.setAttribute = function(name, value) {
-                    if (name === 'src' && String(value).includes('.m3u8')) {
+                    if (name === 'src' && isMediaUrl(String(value))) {
                         notifyM3u8Found(String(value), buildHeaders(String(value)));
                     }
                     return originalSetAttribute.call(this, name, value);
@@ -210,7 +230,7 @@
                     // 监听 <video> 元素
                     if (node.tagName === 'VIDEO') {
                         const src = node.src || node.currentSrc;
-                        if (src && src.includes('.m3u8')) {
+                        if (src && isMediaUrl(src)) {
                             notifyM3u8Found(src, buildHeaders(src));
                         }
                     }
@@ -219,7 +239,7 @@
                     if (node.querySelectorAll) {
                         node.querySelectorAll('video').forEach(video => {
                             const src = video.src || video.currentSrc;
-                            if (src && src.includes('.m3u8')) {
+                            if (src && isMediaUrl(src)) {
                                 notifyM3u8Found(src, buildHeaders(src));
                             }
                         });
@@ -238,9 +258,9 @@
 
         const foundUrls = new Set();
         const patterns = [
-            /https?:\/\/[^\s"'`<>]+\.m3u8[^\s"'`<>]*/gi,
-            /["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/gi,
-            /url\s*[:=]\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/gi
+            /https?:\/\/[^\s"'`<>]+\.(?:m3u8|mpd|mp4|flv)[^\s"'`<>]*/gi,
+            /["'](https?:\/\/[^"']+\.(?:m3u8|mpd|mp4|flv)[^"']*)["']/gi,
+            /url\s*[:=]\s*["'](https?:\/\/[^"']+\.(?:m3u8|mpd|mp4|flv)[^"']*)["']/gi
         ];
 
         // 1. 扫描 HTML
@@ -251,7 +271,7 @@
                 if (matches) {
                     matches.forEach(url => {
                         url = url.replace(/^["']|["']$/g, '').replace(/[;,\)\]}\>'"`]+$/, '');
-                        if (url.includes('.m3u8')) foundUrls.add(url);
+                        if (isMediaUrl(url)) foundUrls.add(url);
                     });
                 }
             });
@@ -269,7 +289,7 @@
                         if (matches) {
                             matches.forEach(url => {
                                 url = url.replace(/^["']|["']$/g, '').replace(/[;,\)\]}\>'"`]+$/, '');
-                                if (url.includes('.m3u8')) foundUrls.add(url);
+                                if (isMediaUrl(url)) foundUrls.add(url);
                             });
                         }
                     });
@@ -537,7 +557,7 @@
                     const possibleUrlFields = ['url', 'src', 'source', 'videoUrl', 'currentSrc'];
                     for (const field of possibleUrlFields) {
                         const val = instance[field];
-                        if (typeof val === 'string' && val.includes('.m3u8')) {
+                        if (typeof val === 'string' && isMediaUrl(val)) {
                             foundUrls.add(val);
                         }
                     }
@@ -678,11 +698,11 @@
 
     // ==================== 伪装模式 ====================
 
-    /** 判断 URL 是否可能是伪装的 M3U8（如 index.jpg 实际是 M3U8） */
+    /** 判断 URL 是否可能是伪装的媒体资源（如 index.jpg 实际是 M3U8） */
     function isDisguisedM3u8Url(url) {
         if (!url) return false;
         const lower = url.toLowerCase();
-        const result = lower.includes('.m3u8') ||
+        const result = isMediaUrl(lower) ||
             lower.includes('index.jpg') ||
             lower.includes('index.ts');
         log('[伪装] URL检查: ' + (result ? '✓匹配' : '✗跳过') + ' ' + url.substring(0, 100));
@@ -923,7 +943,7 @@
                         if (typeof this.responseText === 'string' && verifyM3U8Content(this.responseText)) {
                             log('[伪装] ✓ XHR发现伪装M3U8!');
                             notifyM3u8Found(urlStr, headers);
-                        } else if (urlStr.includes('.m3u8')) {
+                        } else if (isMediaUrl(urlStr)) {
                             log('[伪装] ✓ XHR发现.m3u8 URL');
                             notifyM3u8Found(urlStr, headers);
                         }
@@ -954,6 +974,9 @@
                                 notifyM3u8Found(url, headers);
                             }
                         }).catch(function(e) { log('[伪装] fetch .m3u8读取失败: ' + e); });
+                    } else if (isMediaUrl(url)) {
+                        log('[伪装] ✓ fetch发现媒体资源: ' + url.substring(0, 80));
+                        notifyM3u8Found(url, headers);
                     } else if (isDisguisedM3u8Url(url)) {
                         log('[伪装] fetch URL匹配伪装规则，验证内容...');
                         response.clone().text().then(function(text) {
@@ -1015,7 +1038,7 @@
                 if (matches) {
                     matches.forEach(function(url) {
                         url = url.replace(/^["']|["']$/g, '').replace(/[;,\)\]}\>'"`]+$/, '');
-                        if (url.includes('.m3u8') || url.includes('index.jpg')) foundUrls.add(url);
+                        if (isMediaUrl(url) || url.includes('index.jpg')) foundUrls.add(url);
                     });
                 }
             });
@@ -1032,7 +1055,7 @@
                         if (matches) {
                             matches.forEach(function(url) {
                                 url = url.replace(/^["']|["']$/g, '').replace(/[;,\)\]}\>'"`]+$/, '');
-                                if (url.includes('.m3u8') || url.includes('index.jpg')) foundUrls.add(url);
+                                if (isMediaUrl(url) || url.includes('index.jpg')) foundUrls.add(url);
                             });
                         }
                     });

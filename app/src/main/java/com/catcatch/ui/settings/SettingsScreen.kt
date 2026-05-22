@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.catcatch.BuildConfig
+import com.catcatch.data.local.AppPreferences
 import com.catcatch.ui.components.CatCatchTopAppBar
 import com.catcatch.util.CacheManager
 
@@ -89,6 +90,7 @@ fun SettingsScreen(
     var showDarkModeDialog by remember { mutableStateOf(false) }
     var showTranscodeModeDialog by remember { mutableStateOf(false) }
     var showDirMethodDialog by remember { mutableStateOf(false) }
+    var showMinDurationDialog by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
 
     // 监听事件
@@ -194,6 +196,12 @@ fun SettingsScreen(
                         title = "SSL 严格模式",
                         subtitle = if (state.sslStrictMode) "严格验证证书（推荐）" else "忽略证书错误，允许访问证书异常的网站",
                         onClick = { viewModel.updateSslStrictMode(!state.sslStrictMode) }
+                    )
+                    SettingsItem(
+                        icon = Icons.Default.Speed,
+                        title = "最短视频时长",
+                        subtitle = if (state.minVideoDuration > 0) "低于 ${state.minVideoDuration} 秒的视频自动过滤" else "不过滤短视频",
+                        onClick = { showMinDurationDialog = true }
                     )
                 }
             }
@@ -528,6 +536,43 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDarkModeDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 最短视频时长过滤对话框
+    if (showMinDurationDialog) {
+        var inputText by remember { mutableStateOf(state.minVideoDuration.toString()) }
+        AlertDialog(
+            onDismissRequest = { showMinDurationDialog = false },
+            title = { Text("最短视频时长") },
+            text = {
+                Column {
+                    Text(
+                        "低于此时长的嗅探视频将自动过滤（秒）。设为 0 则不过滤。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it.filter { c -> c.isDigit() } },
+                        label = { Text("秒数") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val value = inputText.toIntOrNull() ?: AppPreferences.DEFAULT_MIN_VIDEO_DURATION
+                    viewModel.updateMinVideoDuration(value)
+                    showMinDurationDialog = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMinDurationDialog = false }) { Text("取消") }
             }
         )
     }

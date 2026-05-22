@@ -1960,8 +1960,14 @@ private fun createWebView(
             override fun shouldInterceptRequest(
                 view: WebView, request: WebResourceRequest
             ): WebResourceResponse? {
-                if (request.url.toString().contains(".m3u8", ignoreCase = true)) {
-                    viewModel.onNetworkM3u8Sniffed(request.url.toString(), tabId)
+                val url = request.url.toString()
+                when {
+                    url.contains(".m3u8", ignoreCase = true) ->
+                        viewModel.onNetworkM3u8Sniffed(url, tabId)
+                    url.contains(".mpd", ignoreCase = true) ||
+                    url.contains(".mp4", ignoreCase = true) ||
+                    url.contains(".flv", ignoreCase = true) ->
+                        viewModel.onDirectMediaSniffed(url, view.url, tabId)
                 }
                 return super.shouldInterceptRequest(view, request)
             }

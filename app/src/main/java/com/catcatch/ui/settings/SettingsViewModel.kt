@@ -32,6 +32,7 @@ data class SettingsState(
     val transcodeMode: Int = AppPreferences.DEFAULT_TRANSCODE_MODE,
     val silentMode: Boolean = AppPreferences.DEFAULT_SILENT_MODE,
     val sslStrictMode: Boolean = AppPreferences.DEFAULT_BROWSER_SSL_STRICT,
+    val minVideoDuration: Int = AppPreferences.DEFAULT_MIN_VIDEO_DURATION,
     val cacheSize: Long = 0
 )
 
@@ -73,9 +74,10 @@ class SettingsViewModel @Inject constructor(
                     settingsRepository.darkMode,
                     settingsRepository.transcodeMode,
                     settingsRepository.silentMode,
-                    settingsRepository.browserSslStrict
-                ) { dark, transcode, silent, sslStrict ->
-                    arrayOf(dark, transcode, silent, sslStrict)
+                    settingsRepository.browserSslStrict,
+                    settingsRepository.minVideoDuration
+                ) { dark, transcode, silent, sslStrict, minDuration ->
+                    arrayOf(dark, transcode, silent, sslStrict, minDuration)
                 }
             ) { first, second ->
                 SettingsState(
@@ -87,7 +89,8 @@ class SettingsViewModel @Inject constructor(
                     darkMode = second[0] as Int,
                     transcodeMode = second[1] as Int,
                     silentMode = second[2] as Boolean,
-                    sslStrictMode = second[3] as Boolean
+                    sslStrictMode = second[3] as Boolean,
+                    minVideoDuration = second[4] as Int
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -99,7 +102,8 @@ class SettingsViewModel @Inject constructor(
                     darkMode = newState.darkMode,
                     transcodeMode = newState.transcodeMode,
                     silentMode = newState.silentMode,
-                    sslStrictMode = newState.sslStrictMode
+                    sslStrictMode = newState.sslStrictMode,
+                    minVideoDuration = newState.minVideoDuration
                 ) }
             }
         }
@@ -153,6 +157,10 @@ class SettingsViewModel @Inject constructor(
 
     fun updateSslStrictMode(value: Boolean) {
         viewModelScope.launch { settingsRepository.setBrowserSslStrict(value) }
+    }
+
+    fun updateMinVideoDuration(value: Int) {
+        viewModelScope.launch { settingsRepository.setMinVideoDuration(value.coerceIn(0, 600)) }
     }
 
     fun loadCacheSize() {

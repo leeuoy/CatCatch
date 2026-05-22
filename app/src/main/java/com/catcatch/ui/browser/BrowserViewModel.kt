@@ -136,6 +136,7 @@ class BrowserViewModel @Inject constructor(
 
     private val m3u8Parser = M3U8Parser(okHttpClient)
     private var currentDownloadDir = AppPreferences.DEFAULT_DOWNLOAD_DIR
+    private var minVideoDuration = AppPreferences.DEFAULT_MIN_VIDEO_DURATION
     private val capturedUrls = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
 
     private fun getCapturedUrls(tabId: String?): MutableSet<String> {
@@ -178,6 +179,12 @@ class BrowserViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.browserSslStrict.collect { strict ->
                 _state.update { it.copy(sslStrictMode = strict) }
+            }
+        }
+        // 加载最短视频时长过滤配置
+        viewModelScope.launch {
+            settingsRepository.minVideoDuration.collect { duration ->
+                minVideoDuration = duration
             }
         }
         // 恢复标签页
@@ -530,6 +537,12 @@ class BrowserViewModel @Inject constructor(
         if (url.isBlank() || url in captured) return
         captured.add(url)
 
+        // 非 M3U8 媒体资源直接创建链接，跳过 M3U8 解析
+        if (!url.contains(".m3u8", ignoreCase = true)) {
+            addDirectMediaLink(url, headers, source, tabId)
+            return
+        }
+
         // 设置嗅探状态为 SCANNING
         updateActiveTab(tabId) { it.copy(sniffState = SniffState.SCANNING, sniffProgress = "正在解析链接...") }
         // 启动超时检测
@@ -567,6 +580,40 @@ class BrowserViewModel @Inject constructor(
                 updateSniffResultState(tabId)
             }
         }
+    }
+
+    /**
+     * Kotlin 网络层拦截到非 M3U8 媒体资源（MPD/MP4/FLV）
+     */
+    fun onDirectMediaSniffed(url: String, pageUrl: String? = null, tabId: String? = null) {
+        val captured = getCapturedUrls(tabId)
+        if (url.isBlank() || url in captured) return
+        captured.add(url)
+
+        val headers = extractHeadersFromUrl(url)
+        addDirectMediaLink(url, headers, SniffSource.NETWORK, tabId)
+    }
+
+    /**
+     * 非 M3U8 媒体资源直接创建嗅探链接（无需 M3U8 解析）
+     */
+    private fun addDirectMediaLink(url: String, headers: Map<String, String>, source: SniffSource, tabId: String?) {
+        val mediaType = when {
+            url.contains(".mpd", ignoreCase = true) -> "DASH"
+            url.contains(".mp4", ignoreCase = true) -> "MP4"
+            url.contains(".flv", ignoreCase = true) -> "FLV"
+            else -> "媒体"
+        }
+        val currentIndex = _state.value.activeTabSniffedLinks.size
+        val link = SniffedLink(
+            url = url,
+            fileName = generateFileName(url, currentIndex),
+            headers = headers,
+            source = source
+        )
+        addSniffedLink(link, tabId)
+        addLog("发现 ${mediaType} 资源: ${url.substringAfterLast('/').take(50)}")
+        updateSniffResultState(tabId)
     }
 
     private suspend fun parseM3u8Link(
@@ -642,6 +689,11 @@ class BrowserViewModel @Inject constructor(
     }
 
     private fun addSniffedLink(link: SniffedLink, tabId: String? = null) {
+        // 短视频过滤：已知时长且低于阈值的直接跳过
+        if (minVideoDuration > 0 && link.duration > 0 && link.duration < minVideoDuration) {
+            addLog("已过滤短视频 (${formatDuration(link.duration)}): ${link.url.substringAfterLast('/').take(40)}")
+            return
+        }
         updateActiveTab(tabId) { tab ->
             if (tab.sniffedLinks.any { it.url == link.url }) tab
             else tab.copy(sniffedLinks = tab.sniffedLinks + link)
