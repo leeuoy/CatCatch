@@ -643,8 +643,8 @@ class BrowserViewModel @Inject constructor(
 
     private fun addSniffedLink(link: SniffedLink, tabId: String? = null) {
         updateActiveTab(tabId) { tab ->
-            if (tab.sniffedLinks.any { it.url == link.url }) return@update tab
-            tab.copy(sniffedLinks = tab.sniffedLinks + link)
+            if (tab.sniffedLinks.any { it.url == link.url }) tab
+            else tab.copy(sniffedLinks = tab.sniffedLinks + link)
         }
     }
 

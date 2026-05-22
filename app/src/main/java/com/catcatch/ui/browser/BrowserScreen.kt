@@ -1,13 +1,28 @@
 package com.catcatch.ui.browser
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.net.http.SslError
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -102,6 +117,7 @@ import com.catcatch.data.local.BookmarkEntity
 import com.catcatch.ui.browser.config.SiteConfigs
 import com.catcatch.ui.browser.model.SniffSource
 import com.catcatch.ui.browser.model.Tab
+import com.catcatch.util.PermissionUtil
 
 /**
  * 浏览器页面
@@ -126,6 +142,81 @@ fun BrowserScreen(
             ""
         }
     }
+
+    // WebChromeClient 所需的状态
+    val activity = context as? ComponentActivity
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingPermissionRequest by remember { mutableStateOf<PendingBrowserPermissionRequest?>(null) }
+    var fullScreenContent by remember { mutableStateOf<BrowserFullScreenContent?>(null) }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingFileCallback
+        pendingFileCallback = null
+        callback?.onReceiveValue(
+            if (result.resultCode == Activity.RESULT_OK) extractSelectedUris(result.data) else null
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grantResults ->
+        val pending = pendingPermissionRequest ?: return@rememberLauncherForActivityResult
+        pendingPermissionRequest = null
+        val grantable = filterGrantableWebResources(pending.request.resources, context, grantResults)
+        if (grantable.isNotEmpty()) {
+            pending.request.grant(grantable)
+            viewModel.addLog("[权限] 已授予网页权限: ${grantable.joinToString()}")
+        } else {
+            pending.request.deny()
+            viewModel.addLog("[权限] 网页权限请求被拒绝")
+        }
+    }
+
+    val chromeHandlers = BrowserChromeHandlers(
+        showFileChooser = { callback, params ->
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = callback
+            try {
+                fileChooserLauncher.launch(buildFileChooserIntent(params))
+                true
+            } catch (e: Exception) {
+                pendingFileCallback = null
+                callback.onReceiveValue(null)
+                viewModel.addLog("[文件选择] 打开失败: ${e.message}")
+                false
+            }
+        },
+        requestWebPermissions = { request ->
+            val androidPerms = getAndroidPermissionsForWebResources(request.resources)
+            val missing = PermissionUtil.getDeniedPermissions(context, androidPerms)
+            if (missing.isEmpty()) {
+                val grantable = filterGrantableWebResources(request.resources, context)
+                if (grantable.isNotEmpty()) {
+                    request.grant(grantable)
+                    viewModel.addLog("[权限] 已授予网页权限: ${grantable.joinToString()}")
+                } else {
+                    request.deny()
+                }
+            } else if (activity != null) {
+                pendingPermissionRequest = PendingBrowserPermissionRequest(request)
+                permissionLauncher.launch(missing.toTypedArray())
+            } else {
+                request.deny()
+                viewModel.addLog("[权限] 当前上下文不支持系统权限请求")
+            }
+        },
+        showCustomView = { view, callback ->
+            fullScreenContent?.callback?.onCustomViewHidden()
+            fullScreenContent = BrowserFullScreenContent(view, callback)
+            viewModel.addLog("[浏览器] 进入全屏视频模式")
+        },
+        hideCustomView = {
+            fullScreenContent?.callback?.onCustomViewHidden()
+            fullScreenContent = null
+        }
+    )
 
     // 成功/错误消息自动清除
     LaunchedEffect(state.success) {
@@ -244,7 +335,7 @@ fun BrowserScreen(
                     activeTabId = state.activeTabId,
                     snifferScript = snifferScript,
                     viewModel = viewModel,
-                    sslStrictMode = state.sslStrictMode
+                    chromeHandlers = chromeHandlers
                 )
 
                 // 新标签页遮罩
@@ -535,10 +626,59 @@ fun BrowserScreen(
                 shape = RoundedCornerShape(16.dp)
             )
         }
+
+        // 全屏视频覆盖层
+        fullScreenContent?.let { content ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { container ->
+                        val customView = content.view
+                        if (customView.parent !== container) {
+                            (customView.parent as? ViewGroup)?.removeView(customView)
+                            container.removeAllViews()
+                            container.addView(
+                                customView,
+                                FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    }
+                )
+                IconButton(
+                    onClick = {
+                        val callback = content.callback
+                        fullScreenContent = null
+                        callback.onCustomViewHidden()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "退出全屏",
+                        tint = androidx.compose.ui.graphics.Color.White
+                    )
+                }
+            }
+        }
     }
 }
-
-// ==================== 地址栏 ====================
 
 @Composable
 private fun AddressBar(
@@ -1620,7 +1760,7 @@ private fun CatCatchWebView(
     activeTabId: String,
     snifferScript: String,
     viewModel: BrowserViewModel,
-    sslStrictMode: Boolean = true
+    chromeHandlers: BrowserChromeHandlers
 ) {
     val webViews = remember { mutableMapOf<String, WebView>() }
     val context = LocalContext.current
@@ -1665,7 +1805,7 @@ private fun CatCatchWebView(
 
             for (tab in tabs) {
                 if (tab.id !in webViews && tab.url.isNotEmpty()) {
-                    val webView = createWebView(context, tab.id, snifferScript, viewModel, sslStrictMode)
+                    val webView = createWebView(context, tab.id, snifferScript, viewModel, chromeHandlers)
                     webViews[tab.id] = webView
                     container.addView(webView)
                 }
@@ -1711,17 +1851,21 @@ private fun createWebView(
     tabId: String,
     snifferScript: String,
     viewModel: BrowserViewModel,
-    sslStrictMode: Boolean = true
+    chromeHandlers: BrowserChromeHandlers
 ): WebView {
     return WebView(context).apply {
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = false
+            mediaPlaybackRequiresUserGesture = false
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
             userAgentString = android.webkit.WebSettings.getDefaultUserAgent(context)
                 .replace("; wv)", ")")
         }
@@ -1750,6 +1894,63 @@ private fun createWebView(
             } else false
         }
 
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                if (newProgress >= 100) {
+                    viewModel.updateNavigationState(view.canGoBack(), view.canGoForward(), tabId)
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                if (filePathCallback == null || fileChooserParams == null) return false
+                return chromeHandlers.showFileChooser(filePathCallback, fileChooserParams)
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                chromeHandlers.requestWebPermissions(request)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                super.onPermissionRequestCanceled(request)
+                viewModel.addLog("[权限] 网页权限请求已取消")
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                chromeHandlers.showCustomView(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                chromeHandlers.hideCustomView()
+            }
+
+            override fun onJsAlert(
+                view: WebView?, url: String?, message: String?, result: JsResult?
+            ): Boolean {
+                showJsMessageDialog(context, "网页提示", message.orEmpty(), result)
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?, url: String?, message: String?, result: JsResult?
+            ): Boolean {
+                showJsMessageDialog(context, "网页确认", message.orEmpty(), result, showCancel = true)
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?, url: String?, message: String?,
+                defaultValue: String?, result: JsPromptResult?
+            ): Boolean {
+                showJsPromptDialog(context, message.orEmpty(), defaultValue.orEmpty(), result)
+                return true
+            }
+        }
+
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView, request: WebResourceRequest
@@ -1774,7 +1975,7 @@ private fun createWebView(
             override fun onReceivedSslError(
                 view: WebView, handler: SslErrorHandler, error: SslError
             ) {
-                if (sslStrictMode) {
+                if (viewModel.state.value.sslStrictMode) {
                     viewModel.addLog("[SSL] 证书错误，已拦截: ${error.url?.take(80)}")
                     handler.cancel()
                 } else {
@@ -1827,4 +2028,135 @@ private fun createWebView(
             }
         }
     }
+}
+
+// ==================== WebChromeClient 辅助类型 ====================
+
+private data class BrowserChromeHandlers(
+    val showFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
+    val requestWebPermissions: (PermissionRequest) -> Unit,
+    val showCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
+    val hideCustomView: () -> Unit
+)
+
+private data class PendingBrowserPermissionRequest(
+    val request: PermissionRequest
+)
+
+private data class BrowserFullScreenContent(
+    val view: View,
+    val callback: WebChromeClient.CustomViewCallback
+)
+
+// ==================== WebChromeClient 辅助函数 ====================
+
+private fun buildFileChooserIntent(params: WebChromeClient.FileChooserParams): Intent {
+    val mimeTypes = params.acceptTypes
+        .flatMap { it.split(",") }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toTypedArray()
+
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = if (mimeTypes.size == 1) mimeTypes.first() else "*/*"
+        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
+        if (mimeTypes.size > 1) {
+            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+        }
+    }
+}
+
+private fun extractSelectedUris(data: Intent?): Array<Uri>? {
+    if (data == null) return null
+    val uris = mutableListOf<Uri>()
+    data.data?.let { uris.add(it) }
+    data.clipData?.let { clip ->
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i).uri?.let { uris.add(it) }
+        }
+    }
+    return uris.distinct().takeIf { it.isNotEmpty() }?.toTypedArray()
+}
+
+private fun getAndroidPermissionsForWebResources(resources: Array<String>): List<String> {
+    return resources.flatMap { resource ->
+        when (resource) {
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> listOf(android.Manifest.permission.CAMERA)
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> listOf(android.Manifest.permission.RECORD_AUDIO)
+            else -> emptyList()
+        }
+    }.distinct()
+}
+
+private fun filterGrantableWebResources(
+    resources: Array<String>,
+    context: android.content.Context,
+    grantResults: Map<String, Boolean> = emptyMap()
+): Array<String> {
+    return resources.mapNotNull { resource ->
+        when (resource) {
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                val granted = grantResults[android.Manifest.permission.CAMERA] == true ||
+                    PermissionUtil.hasPermission(context, android.Manifest.permission.CAMERA)
+                resource.takeIf { granted }
+            }
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                val granted = grantResults[android.Manifest.permission.RECORD_AUDIO] == true ||
+                    PermissionUtil.hasPermission(context, android.Manifest.permission.RECORD_AUDIO)
+                resource.takeIf { granted }
+            }
+            PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> resource
+            else -> null
+        }
+    }.toTypedArray()
+}
+
+private fun showJsMessageDialog(
+    context: android.content.Context,
+    title: String,
+    message: String,
+    result: JsResult?,
+    showCancel: Boolean = false
+) {
+    val activity = context as? Activity
+    if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        result?.cancel()
+        return
+    }
+    android.app.AlertDialog.Builder(context)
+        .setTitle(title)
+        .setMessage(message)
+        .setPositiveButton("确定") { _, _ -> result?.confirm() }
+        .apply {
+            if (showCancel) setNegativeButton("取消") { _, _ -> result?.cancel() }
+        }
+        .setOnCancelListener { result?.cancel() }
+        .show()
+}
+
+private fun showJsPromptDialog(
+    context: android.content.Context,
+    message: String,
+    defaultValue: String,
+    result: JsPromptResult?
+) {
+    val activity = context as? Activity
+    if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        result?.cancel()
+        return
+    }
+    val input = EditText(context).apply {
+        setText(defaultValue)
+        setSelection(text.length)
+    }
+    android.app.AlertDialog.Builder(context)
+        .setTitle("网页输入")
+        .setMessage(message)
+        .setView(input)
+        .setPositiveButton("确定") { _, _ -> result?.confirm(input.text?.toString().orEmpty()) }
+        .setNegativeButton("取消") { _, _ -> result?.cancel() }
+        .setOnCancelListener { result?.cancel() }
+        .show()
 }
