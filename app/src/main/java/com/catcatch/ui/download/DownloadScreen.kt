@@ -1,7 +1,6 @@
 package com.catcatch.ui.download
 
 import android.content.Intent
-import android.provider.DocumentsContract
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -14,13 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -30,15 +29,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,7 +64,6 @@ import java.io.File
  * 下载列表页面
  * 支持多选模式和批量操作
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadScreen(
     viewModel: HomeViewModel
@@ -79,7 +75,7 @@ fun DownloadScreen(
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
 
-    // 完成任务详情面板
+    // 完成任务详情弹窗
     var selectedCompletedTask by remember { mutableStateOf<DownloadTask?>(null) }
 
     // 退出多选模式
@@ -221,9 +217,9 @@ fun DownloadScreen(
         }
     }
 
-    // 完成任务详情面板
+    // 完成任务详情弹窗
     selectedCompletedTask?.let { task ->
-        CompletedTaskSheet(
+        CompletedTaskDialog(
             task = task,
             onDismiss = { selectedCompletedTask = null }
         )
@@ -231,118 +227,122 @@ fun DownloadScreen(
 }
 
 /**
- * 完成任务详情面板
+ * 完成任务详情弹窗
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CompletedTaskSheet(
+private fun CompletedTaskDialog(
     task: DownloadTask,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState()
 
-    ModalBottomSheet(
+    // 显示文件存储路径
+    val displayPath = when {
+        task.savedPath.startsWith("content://") -> task.savedPath
+        task.savedPath.isNotEmpty() -> task.savedPath
+        else -> "${task.outputDir}/${task.displayName}"
+    }
+
+    AlertDialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
-        ) {
-            // 文件名
+        title = {
             Text(
                 text = task.displayName,
-                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        },
+        text = {
+            Column {
+                // 文件信息
+                val infoParts = mutableListOf<String>()
+                if (task.resolutionText.isNotEmpty()) infoParts.add(task.resolutionText)
+                if (task.durationText.isNotEmpty()) infoParts.add(task.durationText)
+                if (task.fileSize > 0) infoParts.add(task.fileSizeText)
+                if (infoParts.isNotEmpty()) {
+                    Text(
+                        text = infoParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 信息行
-            val infoParts = mutableListOf<String>()
-            if (task.resolutionText.isNotEmpty()) infoParts.add(task.resolutionText)
-            if (task.durationText.isNotEmpty()) infoParts.add(task.durationText)
-            if (task.fileSize > 0) infoParts.add(task.fileSizeText)
-            if (infoParts.isNotEmpty()) {
+                // 存储路径
                 Text(
-                    text = infoParts.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "存储路径",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = displayPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-
-            // 下载地址
-            Text(
-                text = task.url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // 操作按钮
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // 播放视频
-                TextButton(
-                    onClick = {
-                        openVideoFile(context, task)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = {
+                    openVideoFile(context, task)
+                    onDismiss()
+                }) {
                     Icon(
                         Icons.Default.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("播放视频")
                 }
-
-                // 打开目录
-                TextButton(
-                    onClick = {
-                        openFileDirectory(context, task)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
+                TextButton(onClick = {
+                    openFileDirectory(context, task)
+                    onDismiss()
+                }) {
                     Icon(
                         Icons.Default.FolderOpen,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("打开目录")
                 }
             }
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
 }
+
+private const val TAG = "TaskAction"
 
 /**
  * 打开视频文件（交给外部应用播放）
  */
 private fun openVideoFile(context: android.content.Context, task: DownloadTask) {
     try {
-        val uri = resolveFileUri(context, task) ?: return
+        val uri = resolveFileUri(context, task)
+        if (uri == null) {
+            android.util.Log.w(TAG, "播放失败: 无法解析文件URI, savedPath=${task.savedPath}, outputDir=${task.outputDir}")
+            return
+        }
         val mimeType = if (task.displayName.endsWith(".mp4", ignoreCase = true)) "video/mp4" else "video/*"
+        android.util.Log.i(TAG, "播放视频: uri=$uri, mimeType=$mimeType, savedPath=${task.savedPath}")
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
         context.startActivity(intent)
+        android.util.Log.i(TAG, "播放 Intent 已发送")
     } catch (e: Exception) {
+        android.util.Log.e(TAG, "播放失败: ${e.javaClass.simpleName}: ${e.message}", e)
         android.widget.Toast.makeText(context, "无法打开文件: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
@@ -351,39 +351,49 @@ private fun openVideoFile(context: android.content.Context, task: DownloadTask) 
  * 打开文件所在目录（交给外部文件管理器）
  */
 private fun openFileDirectory(context: android.content.Context, task: DownloadTask) {
+    val savedPath = task.savedPath
+    android.util.Log.i(TAG, "打开目录: savedPath=$savedPath, outputDir=${task.outputDir}")
     try {
-        val savedPath = task.savedPath
         if (savedPath.startsWith("content://")) {
             // SAF 模式：打开 SAF 树目录
             val safUri = android.net.Uri.parse(task.outputDir)
+            android.util.Log.i(TAG, "SAF 模式打开目录: safUri=$safUri")
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(safUri, "vnd.android.document/directory")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             context.startActivity(intent)
+            android.util.Log.i(TAG, "SAF 目录 Intent 已发送")
         } else if (savedPath.isNotEmpty()) {
             // 非 SAF 模式：通过 FileProvider 打开目录
             val dir = File(savedPath).parentFile ?: File(task.outputDir)
+            android.util.Log.i(TAG, "FileProvider 模式: dir=${dir.absolutePath}, exists=${dir.exists()}")
             val dirUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dir)
+            android.util.Log.i(TAG, "FileProvider URI: $dirUri")
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(dirUri, "resource/folder")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
             }
             try {
                 context.startActivity(intent)
-            } catch (_: Exception) {
+                android.util.Log.i(TAG, "目录 Intent 已发送")
+            } catch (e: Exception) {
                 // 文件管理器不支持 resource/folder，回退到打开文件本身
+                android.util.Log.w(TAG, "resource/folder 失败，回退到文件视图: ${e.message}")
                 val fileUri = resolveFileUri(context, task) ?: return
                 val fileIntent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(fileUri, "*/*")
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
                 }
                 context.startActivity(fileIntent)
+                android.util.Log.i(TAG, "回退文件视图 Intent 已发送")
             }
         } else {
+            android.util.Log.w(TAG, "打开目录失败: savedPath 为空")
             android.widget.Toast.makeText(context, "文件路径未知", android.widget.Toast.LENGTH_SHORT).show()
         }
     } catch (e: Exception) {
+        android.util.Log.e(TAG, "打开目录失败: ${e.javaClass.simpleName}: ${e.message}", e)
         android.widget.Toast.makeText(context, "无法打开目录: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
@@ -393,21 +403,32 @@ private fun openFileDirectory(context: android.content.Context, task: DownloadTa
  */
 private fun resolveFileUri(context: android.content.Context, task: DownloadTask): android.net.Uri? {
     val savedPath = task.savedPath
+    android.util.Log.d(TAG, "resolveFileUri: savedPath=$savedPath, outputDir=${task.outputDir}, displayName=${task.displayName}")
+
     if (savedPath.startsWith("content://")) {
-        return android.net.Uri.parse(savedPath)
+        val uri = android.net.Uri.parse(savedPath)
+        android.util.Log.d(TAG, "使用 SAF content URI: $uri")
+        return uri
     }
     // 尝试 savedPath 作为文件路径
     if (savedPath.isNotEmpty()) {
         val file = File(savedPath)
+        android.util.Log.d(TAG, "检查 savedPath 文件: ${file.absolutePath}, exists=${file.exists()}")
         if (file.exists()) {
-            return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            android.util.Log.d(TAG, "FileProvider URI: $uri")
+            return uri
         }
     }
-    // 回退：从 outputDir + outputName 构造路径
+    // 回退：从 outputDir + displayName 构造路径
     val fallbackFile = File(task.outputDir, task.displayName)
+    android.util.Log.d(TAG, "回退检查: ${fallbackFile.absolutePath}, exists=${fallbackFile.exists()}")
     if (fallbackFile.exists()) {
-        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", fallbackFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", fallbackFile)
+        android.util.Log.d(TAG, "回退 FileProvider URI: $uri")
+        return uri
     }
+    android.util.Log.w(TAG, "文件不存在: savedPath=$savedPath, fallback=${fallbackFile.absolutePath}")
     android.widget.Toast.makeText(context, "文件不存在", android.widget.Toast.LENGTH_SHORT).show()
     return null
 }
