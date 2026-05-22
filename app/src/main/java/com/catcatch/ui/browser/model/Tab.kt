@@ -16,7 +16,8 @@ data class Tab(
     val isBookmarked: Boolean = false,
     val sniffedLinks: List<SniffedLink> = emptyList(),
     val sniffState: SniffState = SniffState.IDLE,
-    val sniffProgress: String = ""
+    val sniffProgress: String = "",
+    val sniffFailureReason: String = ""
 ) {
     /**
      * 是否是新标签页（URL 为空）

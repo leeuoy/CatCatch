@@ -114,6 +114,9 @@ data class BrowserState(
     // 新增: 是否正在嗅探
     val isSniffing: Boolean
         get() = sniffState == SniffState.SCANNING
+
+    val sniffFailureReason: String
+        get() = activeTab?.sniffFailureReason ?: ""
 }
 
 /**
@@ -553,7 +556,7 @@ class BrowserViewModel @Inject constructor(
         }
 
         // 设置嗅探状态为 SCANNING
-        updateActiveTab(tabId) { it.copy(sniffState = SniffState.SCANNING, sniffProgress = "正在解析链接...") }
+        updateActiveTab(tabId) { it.copy(sniffState = SniffState.SCANNING, sniffProgress = "正在解析链接...", sniffFailureReason = "") }
         // 启动超时检测
         startSniffTimeoutCheck(tabId)
 
@@ -563,7 +566,13 @@ class BrowserViewModel @Inject constructor(
                 updateSniffResultState(tabId)
             } catch (e: Exception) {
                 addLog("解析失败: ${e.message}")
-                updateSniffResultState(tabId)
+                updateActiveTab(tabId) { tab ->
+                    tab.copy(
+                        sniffState = if (tab.sniffedLinks.isNotEmpty()) SniffState.FOUND else SniffState.EMPTY,
+                        sniffProgress = if (tab.sniffedLinks.isEmpty()) "解析失败" else "发现 ${tab.sniffedLinks.size} 个链接",
+                        sniffFailureReason = if (tab.sniffedLinks.isEmpty()) "M3U8 解析失败: ${e.message?.take(100)}" else ""
+                    )
+                }
             }
         }
     }
@@ -576,7 +585,7 @@ class BrowserViewModel @Inject constructor(
         val headers = extractHeadersFromUrl(url)
 
         // 设置嗅探状态为 SCANNING
-        updateActiveTab(tabId) { it.copy(sniffState = SniffState.SCANNING, sniffProgress = "正在解析链接...") }
+        updateActiveTab(tabId) { it.copy(sniffState = SniffState.SCANNING, sniffProgress = "正在解析链接...", sniffFailureReason = "") }
         // 启动超时检测
         startSniffTimeoutCheck(tabId)
 
@@ -586,7 +595,13 @@ class BrowserViewModel @Inject constructor(
                 updateSniffResultState(tabId)
             } catch (e: Exception) {
                 addLog("解析失败: ${e.message}")
-                updateSniffResultState(tabId)
+                updateActiveTab(tabId) { tab ->
+                    tab.copy(
+                        sniffState = if (tab.sniffedLinks.isNotEmpty()) SniffState.FOUND else SniffState.EMPTY,
+                        sniffProgress = if (tab.sniffedLinks.isEmpty()) "解析失败" else "发现 ${tab.sniffedLinks.size} 个链接",
+                        sniffFailureReason = if (tab.sniffedLinks.isEmpty()) "M3U8 解析失败: ${e.message?.take(100)}" else ""
+                    )
+                }
             }
         }
     }
@@ -894,17 +909,18 @@ class BrowserViewModel @Inject constructor(
     // 新增: 启动嗅探超时检测
     private fun startSniffTimeoutCheck(tabId: String? = null) {
         viewModelScope.launch {
-            kotlinx.coroutines.delay(10000) // 10 秒超时
+            kotlinx.coroutines.delay(20000) // 20 秒超时
             val currentTab = _state.value.tabs.find { it.id == (tabId ?: _state.value.activeTabId) }
             if (currentTab != null && currentTab.sniffState == SniffState.SCANNING) {
                 // 超时且仍在嗅探中，自动停止
                 updateActiveTab(tabId) { tab ->
                     tab.copy(
                         sniffState = if (tab.sniffedLinks.isNotEmpty()) SniffState.FOUND else SniffState.EMPTY,
-                        sniffProgress = if (tab.sniffedLinks.isNotEmpty()) "发现 ${tab.sniffedLinks.size} 个链接" else "未发现链接"
+                        sniffProgress = if (tab.sniffedLinks.isNotEmpty()) "发现 ${tab.sniffedLinks.size} 个链接" else "未发现链接",
+                        sniffFailureReason = if (tab.sniffedLinks.isEmpty()) "嗅探超时（20秒），页面可能未触发媒体请求" else ""
                     )
                 }
-                addLog("嗅探超时（10秒），自动停止")
+                addLog("嗅探超时（20秒），自动停止")
             }
         }
     }
@@ -915,7 +931,8 @@ class BrowserViewModel @Inject constructor(
             val count = tab.sniffedLinks.size
             tab.copy(
                 sniffState = if (count > 0) SniffState.FOUND else SniffState.IDLE,
-                sniffProgress = if (count > 0) "发现 $count 个链接" else ""
+                sniffProgress = if (count > 0) "发现 $count 个链接" else "",
+                sniffFailureReason = ""
             )
         }
 

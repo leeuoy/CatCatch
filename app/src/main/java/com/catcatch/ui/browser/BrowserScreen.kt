@@ -310,12 +310,18 @@ fun BrowserScreen(
                         Text(
                             text = if (state.isSniffing) {
                                 state.sniffProgress.ifEmpty { "正在嗅探..." }
+                            } else if (state.activeTabSniffedLinks.isNotEmpty()) {
+                                "发现 ${state.activeTabSniffedLinks.size} 个媒体链接"
+                            } else if (state.sniffFailureReason.isNotEmpty()) {
+                                state.sniffFailureReason
                             } else {
-                                "发现 ${state.activeTabSniffedLinks.size} 个 M3U8 链接"
+                                "未发现媒体链接"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (state.isSniffing) {
                                 MaterialTheme.colorScheme.onTertiaryContainer
+                            } else if (state.sniffFailureReason.isNotEmpty()) {
+                                MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             }
