@@ -356,12 +356,46 @@ private fun openFileDirectory(context: android.content.Context, task: DownloadTa
     try {
         if (fileUri == null) return
 
-        // 使用 resource/folder MIME 类型 + Chooser，确保不会复用视频播放器的默认应用
+        // 常见文件管理器包名列表
+        val fileManagerPackages = listOf(
+            "bin.mt.plus",                    // MT 管理器
+            "me.zhanghai.android.files",      // 质感文件 (Material Files)
+            "com.estrongs.android.pop",       // ES 文件管理器
+            "pl.solidexplorer2",              // Solid Explorer
+            "com.mixplorer.silver",           // MiXplorer
+            "com.amaze.filemanager",          // Amaze
+            "com.google.android.documentsui", // 系统文件管理
+            "com.android.documentsui"         // 系统文件管理（旧版）
+        )
+
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(fileUri, "resource/folder")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
-        context.startActivity(Intent.createChooser(intent, "打开目录"))
+
+        // 找出已安装的文件管理器
+        val pm = context.packageManager
+        val resolvers = pm.queryIntentActivities(intent, 0)
+            .map { it.activityInfo.packageName }
+        val installed = fileManagerPackages.filter { it in resolvers }
+        android.util.Log.d(TAG, "已安装的文件管理器: $installed")
+
+        if (installed.size == 1) {
+            // 只有一个，直接启动
+            intent.setPackage(installed.first())
+            context.startActivity(intent)
+        } else if (installed.size > 1) {
+            // 多个，弹出选择器
+            context.startActivity(Intent.createChooser(intent, "打开目录"))
+        } else {
+            // 没有匹配的文件管理器，尝试用文件 URI 直接打开
+            android.util.Log.w(TAG, "未找到文件管理器，回退到默认 ACTION_VIEW")
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(fileUri, "*/*")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            }
+            context.startActivity(Intent.createChooser(fallbackIntent, "打开目录"))
+        }
         android.util.Log.i(TAG, "打开目录 Intent 已发送: $fileUri")
     } catch (e: Exception) {
         android.util.Log.e(TAG, "打开目录失败: ${e.javaClass.simpleName}: ${e.message}", e)
