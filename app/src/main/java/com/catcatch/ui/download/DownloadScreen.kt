@@ -356,12 +356,12 @@ private fun openFileDirectory(context: android.content.Context, task: DownloadTa
     try {
         if (fileUri == null) return
 
-        // 尝试通过文件管理器打开目录
+        // 使用 resource/folder MIME 类型 + Chooser，确保不会复用视频播放器的默认应用
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(fileUri, "*/*")
+            setDataAndType(fileUri, "resource/folder")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
-        context.startActivity(intent)
+        context.startActivity(Intent.createChooser(intent, "打开目录"))
         android.util.Log.i(TAG, "打开目录 Intent 已发送: $fileUri")
     } catch (e: Exception) {
         android.util.Log.e(TAG, "打开目录失败: ${e.javaClass.simpleName}: ${e.message}", e)
