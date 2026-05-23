@@ -88,9 +88,7 @@ fun TaskItem(
         modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) onClick() else {}
-                },
+                onClick = onClick,
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(12.dp)

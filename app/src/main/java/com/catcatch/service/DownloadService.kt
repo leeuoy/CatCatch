@@ -48,6 +48,8 @@ class DownloadService : Service() {
         const val EXTRA_ACTION = "action"
         const val ACTION_CANCEL = "cancel"
         private const val FOREGROUND_NOTIFICATION_ID = 1000
+        /** 部分下载阈值：成功率 >= 80% 时继续合并保存 */
+        private const val PARTIAL_DOWNLOAD_THRESHOLD = 0.8f
 
         fun start(context: Context, taskId: Long) {
             val intent = Intent(context, DownloadService::class.java).apply {
@@ -76,6 +78,9 @@ class DownloadService : Service() {
 
     @Inject
     lateinit var settingsRepository: SettingsRepository
+
+    @Inject
+    lateinit var okHttpClient: okhttp3.OkHttpClient
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeTasks = ConcurrentHashMap<Long, Job>()
@@ -185,6 +190,12 @@ class DownloadService : Service() {
                 taskId, TaskStatus.DOWNLOADING,
                 duration = 0.0, resolution = "", fileSize = 0
             )
+
+            // 直链媒体文件（MP4/MPD/FLV）：单文件直接下载，跳过 M3U8 解析
+            if (isDirectMediaUrl(task.url)) {
+                downloadDirectFile(taskId, task)
+                return
+            }
 
             // 解析 M3U8
             val m3u8Result = repository.parseM3U8(task.url, task.headers)
@@ -349,27 +360,43 @@ class DownloadService : Service() {
                 }
 
                 if (failedSegments.isNotEmpty()) {
+                    val failedCount = failedSegments.size
+                    val successCount = segments.size - failedCount
+                    val successRate = successCount.toFloat() / segments.size
                     val sampleIndices = failedSegments.take(3).joinToString { "#${it.index}" }
-                    // 判断主要失败原因
-                    val has401 = failedSegments.any { (_, seg) ->
-                        // 通过检查 URL 中的 exp 参数判断是否为过期 token
-                        seg.url.contains("exp=")
-                    }
-                    val errorMsg = if (has401) {
-                        "鉴权过期: ${failedSegments.size} 个分片的访问链接已失效 ($sampleIndices 等)"
+
+                    if (successRate >= PARTIAL_DOWNLOAD_THRESHOLD) {
+                        // 大部分分片成功（>=80%），继续合并保存，提示部分缺失
+                        Log.w(taskTag, "[$taskId] $failedCount 个分片失败，但 ${successCount}/${segments.size} 成功(${(successRate * 100).toInt()}%)，继续合并保存")
+                        repository.updateTaskStatus(
+                            taskId, TaskStatus.DOWNLOADING,
+                            progress = successCount.toFloat() / segments.size,
+                            downloaded = successCount,
+                            message = "已完成 $successCount/${segments.size} 个分片"
+                        )
                     } else {
-                        "${failedSegments.size} 个分片下载失败 ($sampleIndices 等)"
+                        // 失败比例过高，中止任务
+                        val has401 = failedSegments.any { (_, seg) ->
+                            seg.url.contains("exp=")
+                        }
+                        val errorMsg = if (has401) {
+                            "鉴权过期: ${failedCount} 个分片的访问链接已失效 ($sampleIndices 等)"
+                        } else {
+                            "${failedCount} 个分片下载失败 ($sampleIndices 等)"
+                        }
+                        Log.e(taskTag, "[$taskId] $errorMsg，成功率 ${(successRate * 100).toInt()}%，任务中止")
+                        repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = errorMsg)
+                        showNotification(task.outputName, if (has401) "下载失败: 链接已过期" else "下载失败")
+                        return
                     }
-                    Log.e(taskTag, "[$taskId] $errorMsg，任务中止")
-                    repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = errorMsg)
-                    showNotification(task.outputName, if (has401) "下载失败: 链接已过期" else "下载失败")
-                    return
                 }
             }
 
             val downloaded = completedCount.get()
+            val isPartial = downloaded < segments.size
+            val partialMsg = if (isPartial) "（部分分片缺失）" else ""
             repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, progress = 1f, downloaded = downloaded)
-            Log.i(taskTag, "[$taskId] 全部分片下载完成: $downloaded/${segments.size}")
+            Log.i(taskTag, "[$taskId] 分片下载完成: $downloaded/${segments.size}$partialMsg")
 
             // 合并分片
             repository.updateTaskStatus(taskId, TaskStatus.MERGING)
@@ -393,7 +420,7 @@ class DownloadService : Service() {
             val transcodeMode = settingsRepository.transcodeMode.first()
             if (ffmpegConverter.isAvailable(transcodeMode)) {
                 val transcodeJob = serviceScope.launch {
-                    transcodeAndSave(taskId, task.outputName, mergedFile, downloadDir, useSaf, safUriString, transcodeMode, mergedSize, videoInfo)
+                    transcodeAndSave(taskId, task.outputName, mergedFile, downloadDir, useSaf, safUriString, transcodeMode, mergedSize, videoInfo, isPartial, segments.size, downloaded)
                     transcodeJobs.remove(taskId)
                     updateForegroundNotification()
                     stopSelfIfIdle()
@@ -407,9 +434,11 @@ class DownloadService : Service() {
                 } else {
                     mergedFile.absolutePath
                 }
+                val completeMsg = if (isPartial) "已完成（${downloaded}/${segments.size}个分片）" else "下载完成"
                 repository.updateTaskStatus(
                     taskId, TaskStatus.COMPLETED,
-                    progress = 1f, downloaded = segments.size, total = segments.size,
+                    progress = 1f, downloaded = downloaded, total = segments.size,
+                    message = completeMsg,
                     resolution = videoInfo.resolution, fileSize = mergedSize,
                     savedPath = savedPath
                 )
@@ -421,6 +450,94 @@ class DownloadService : Service() {
         } catch (e: Exception) {
             repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = e.message ?: "未知错误")
         }
+    }
+
+    private fun isDirectMediaUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".mp4") || lower.contains(".mpd") || lower.contains(".flv")
+    }
+
+    /**
+     * 直链媒体文件下载（MP4/MPD/FLV），单文件 HTTP 下载，无需解析/合并/转码
+     */
+    private suspend fun downloadDirectFile(taskId: Long, task: com.catcatch.domain.model.DownloadTask) {
+        val taskTag = "DownloadService"
+        val safUriString = settingsRepository.downloadDirUri.first()
+        val useSaf = settingsRepository.useDirPicker.first() && safUriString != null
+
+        val outputFile = if (useSaf) {
+            val transcodeDir = getExternalFilesDir("transcode")
+            val dir = transcodeDir ?: File(cacheDir, "downloads")
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, task.outputName)
+        } else {
+            val dir = File(task.outputDir)
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, task.outputName)
+        }
+
+        // 断点续传：已有非空文件直接视为完成
+        if (outputFile.exists() && outputFile.length() > 0) {
+            Log.i(taskTag, "[$taskId] 直链文件已存在，跳过下载: ${outputFile.absolutePath}")
+            val savedPath = if (useSaf) {
+                copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+            } else {
+                outputFile.absolutePath
+            }
+            repository.updateTaskStatus(
+                taskId, TaskStatus.COMPLETED,
+                progress = 1f, downloaded = 1, total = 1,
+                message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+            )
+            return
+        }
+
+        Log.i(taskTag, "[$taskId] 直链下载: ${task.url}")
+
+        val requestBuilder = okhttp3.Request.Builder().url(task.url)
+        task.headers.forEach { (key, value) -> requestBuilder.addHeader(key, value) }
+        val response = okHttpClient.newCall(requestBuilder.build()).execute()
+
+        if (!response.isSuccessful) {
+            repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = "HTTP ${response.code}")
+            return
+        }
+
+        val body = response.body ?: run {
+            repository.updateTaskStatus(taskId, TaskStatus.FAILED, message = "响应体为空")
+            return
+        }
+
+        val contentLength = body.contentLength()
+        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, total = 1)
+
+        body.byteStream().use { input ->
+            java.io.FileOutputStream(outputFile).use { output ->
+                val buffer = ByteArray(8192)
+                var downloaded = 0L
+                var bytesRead: Int
+                while (input.read(buffer).also { bytesRead = it } != -1) {
+                    output.write(buffer, 0, bytesRead)
+                    downloaded += bytesRead
+                    if (contentLength > 0) {
+                        val progress = downloaded.toFloat() / contentLength
+                        repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, progress = progress)
+                    }
+                }
+            }
+        }
+
+        val savedPath = if (useSaf) {
+            copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+        } else {
+            outputFile.absolutePath
+        }
+        repository.updateTaskStatus(
+            taskId, TaskStatus.COMPLETED,
+            progress = 1f, downloaded = 1, total = 1,
+            message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+        )
+        Log.i(taskTag, "[$taskId] 直链下载完成: $savedPath")
     }
 
     /**
@@ -435,7 +552,10 @@ class DownloadService : Service() {
         safUriString: String?,
         transcodeMode: Int = 0,
         mergedSize: Long = 0,
-        videoInfo: FFmpegConverter.VideoInfo = FFmpegConverter.VideoInfo()
+        videoInfo: FFmpegConverter.VideoInfo = FFmpegConverter.VideoInfo(),
+        isPartial: Boolean = false,
+        totalSegments: Int = 0,
+        downloadedSegments: Int = 0
     ) {
         try {
             repository.updateTaskStatus(taskId, TaskStatus.TRANSCODING, message = "转码中...")
@@ -456,9 +576,15 @@ class DownloadService : Service() {
                 } else {
                     mp4File.absolutePath
                 }
+                val completeMsg = if (isPartial) {
+                    "已完成（${downloadedSegments}/${totalSegments}个分片，已转码）"
+                } else {
+                    "转码完成"
+                }
                 repository.updateTaskStatus(
                     taskId, TaskStatus.COMPLETED,
-                    progress = 1f, message = "转码完成",
+                    progress = 1f, message = completeMsg,
+                    downloaded = downloadedSegments, total = totalSegments,
                     resolution = finalResolution, fileSize = mp4Size,
                     savedPath = savedPath
                 )
@@ -497,7 +623,7 @@ class DownloadService : Service() {
         val result = copyFileToSaf(sourceFile, outputName, safUri)
         sourceFile.delete()
         downloadDir.deleteRecursively()
-        return result.displayName
+        return result.uri.toString()
     }
 
     private fun mergeSegments(downloadDir: File, segmentCount: Int, outputFile: File) {

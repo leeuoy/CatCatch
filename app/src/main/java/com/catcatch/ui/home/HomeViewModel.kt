@@ -47,8 +47,6 @@ data class TaskListState(
 data class UiEventState(
     val error: String? = null,
     val success: String? = null,
-    val showBatchDialog: Boolean = false,
-    val batchText: String = "",
     val isAdding: Boolean = false
 )
 
@@ -269,93 +267,6 @@ class HomeViewModel @Inject constructor(
      */
     fun clearSuccess() {
         _uiEventState.update { it.copy(success = null) }
-    }
-
-    /**
-     * 显示批量添加对话框
-     */
-    fun showBatchDialog() {
-        _uiEventState.update { it.copy(showBatchDialog = true, batchText = "") }
-    }
-
-    /**
-     * 隐藏批量添加对话框
-     */
-    fun hideBatchDialog() {
-        _uiEventState.update { it.copy(showBatchDialog = false, batchText = "") }
-    }
-
-    /**
-     * 更新批量添加文本
-     */
-    fun onBatchTextChange(text: String) {
-        _uiEventState.update { it.copy(batchText = text) }
-    }
-
-    /**
-     * 批量添加任务
-     */
-    fun addBatchTasks() {
-        val text = _uiEventState.value.batchText.trim()
-        if (text.isEmpty()) {
-            _uiEventState.update { it.copy(error = "请输入批量任务内容") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiEventState.update { it.copy(isAdding = true, error = null) }
-
-            try {
-                val lines = text.lines().filter { it.isNotBlank() }
-                var addedCount = 0
-
-                for (line in lines) {
-                    val parts = line.split("|", limit = 3)
-                    val url = parts[0].trim()
-
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                        continue
-                    }
-
-                    val baseFileName = parts.getOrNull(1)?.trim()?.ifEmpty { generateFileName(url) } ?: generateFileName(url)
-                    val fileName = getUniqueFileName(baseFileName, getDownloadDir())
-
-                    val headers = parts.getOrNull(2)?.trim()?.let { parseHeaders(it) } ?: emptyMap()
-
-                    val taskId = repository.addTask(
-                        url = url,
-                        outputName = fileName,
-                        outputDir = getDownloadDir(),
-                        headers = headers
-                    )
-
-                    DownloadService.start(context, taskId)
-                    addedCount++
-                }
-
-                if (addedCount > 0) {
-                    _uiEventState.update {
-                        it.copy(
-                            showBatchDialog = false,
-                            batchText = "",
-                            isAdding = false,
-                            success = "已添加 $addedCount 个任务"
-                        )
-                    }
-                } else {
-                    _uiEventState.update {
-                        it.copy(
-                            isAdding = false,
-                            error = "未找到有效链接"
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                _uiEventState.update {
-                    it.copy(isAdding = false, error = "批量添加失败: ${e.message}")
-                }
-            }
-        }
     }
 
     private fun generateFileName(url: String): String {

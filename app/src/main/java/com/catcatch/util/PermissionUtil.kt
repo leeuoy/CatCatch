@@ -12,14 +12,27 @@ import androidx.core.content.ContextCompat
 object PermissionUtil {
 
     /**
+     * 检查单个权限是否已授予
+     */
+    fun hasPermission(context: Context, permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context, permission
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * 获取未授予的权限列表
+     */
+    fun getDeniedPermissions(context: Context, permissions: List<String>): List<String> {
+        return permissions.filterNot { hasPermission(context, it) }
+    }
+
+    /**
      * 检查通知权限
      */
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
+            hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
         } else {
             true
         }

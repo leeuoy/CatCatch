@@ -45,6 +45,26 @@ class SettingsRepository(
         it[AppPreferences.SILENT_MODE] ?: AppPreferences.DEFAULT_SILENT_MODE
     }
 
+    val browserTabs: Flow<String?> = dataStore.data.map {
+        it[AppPreferences.BROWSER_TABS]
+    }
+
+    val browserSslStrict: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.BROWSER_SSL_STRICT] ?: AppPreferences.DEFAULT_BROWSER_SSL_STRICT
+    }
+
+    val minVideoDuration: Flow<Int> = dataStore.data.map {
+        it[AppPreferences.MIN_VIDEO_DURATION] ?: AppPreferences.DEFAULT_MIN_VIDEO_DURATION
+    }
+
+    val adBlockEnabled: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.AD_BLOCK_ENABLED] ?: AppPreferences.DEFAULT_AD_BLOCK_ENABLED
+    }
+
+    val sniffTimeout: Flow<Int> = dataStore.data.map {
+        it[AppPreferences.SNIFF_TIMEOUT] ?: AppPreferences.DEFAULT_SNIFF_TIMEOUT
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -81,5 +101,31 @@ class SettingsRepository(
 
     suspend fun setSilentMode(value: Boolean) {
         dataStore.edit { it[AppPreferences.SILENT_MODE] = value }
+    }
+
+    suspend fun setBrowserTabs(value: String?) {
+        dataStore.edit {
+            if (value != null) {
+                it[AppPreferences.BROWSER_TABS] = value
+            } else {
+                it.remove(AppPreferences.BROWSER_TABS)
+            }
+        }
+    }
+
+    suspend fun setBrowserSslStrict(value: Boolean) {
+        dataStore.edit { it[AppPreferences.BROWSER_SSL_STRICT] = value }
+    }
+
+    suspend fun setMinVideoDuration(value: Int) {
+        dataStore.edit { it[AppPreferences.MIN_VIDEO_DURATION] = value }
+    }
+
+    suspend fun setAdBlockEnabled(value: Boolean) {
+        dataStore.edit { it[AppPreferences.AD_BLOCK_ENABLED] = value }
+    }
+
+    suspend fun setSniffTimeout(value: Int) {
+        dataStore.edit { it[AppPreferences.SNIFF_TIMEOUT] = value }
     }
 }

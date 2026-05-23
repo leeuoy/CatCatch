@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
@@ -30,7 +29,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -102,7 +100,6 @@ fun HomeScreen(
                     onFileNameChange = viewModel::onFileNameChange,
                     onHeadersChange = viewModel::onHeadersChange,
                     onAddTask = viewModel::addTask,
-                    onBatchAdd = viewModel::showBatchDialog,
                     onSmartPaste = viewModel::smartPaste
                 )
             }
@@ -112,17 +109,6 @@ fun HomeScreen(
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier.padding(16.dp)
-        )
-    }
-
-    // 批量添加对话框
-    if (uiEvent.showBatchDialog) {
-        BatchAddDialog(
-            batchText = uiEvent.batchText,
-            isAdding = uiEvent.isAdding,
-            onTextChange = viewModel::onBatchTextChange,
-            onConfirm = viewModel::addBatchTasks,
-            onDismiss = viewModel::hideBatchDialog
         )
     }
 }
@@ -141,7 +127,6 @@ private fun AddTaskCard(
     onFileNameChange: (String) -> Unit,
     onHeadersChange: (String) -> Unit,
     onAddTask: () -> Unit,
-    onBatchAdd: () -> Unit,
     onSmartPaste: (String) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -240,19 +225,6 @@ private fun AddTaskCard(
                             enabled = !isAdding,
                             shape = inputShape
                         )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OutlinedButton(
-                            onClick = onBatchAdd,
-                            enabled = !isAdding,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(40.dp),
-                            shape = buttonShape
-                        ) {
-                            Text(text = "批量添加")
-                        }
                     }
                 } else {
                     // 正常模式：显示所有字段
@@ -304,77 +276,7 @@ private fun AddTaskCard(
                     )
                     Text(text = if (isAdding) "添加中..." else "开始下载")
                 }
-
-                if (!isCompactHeight) {
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedButton(
-                        onClick = onBatchAdd,
-                        enabled = !isAdding,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = buttonShape
-                    ) {
-                        Text(text = "批量添加")
-                    }
-                }
             }
         }
     }
-}
-
-/**
- * 批量添加对话框
- */
-@Composable
-private fun BatchAddDialog(
-    batchText: String,
-    isAdding: Boolean,
-    onTextChange: (String) -> Unit,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!isAdding) onDismiss() },
-        title = { Text("批量添加任务") },
-        text = {
-            Column {
-                Text(
-                    text = "每行一个任务，格式：链接|文件名|请求头JSON",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                OutlinedTextField(
-                    value = batchText,
-                    onValueChange = onTextChange,
-                    placeholder = {
-                        Text("https://example.com/video1.m3u8\nhttps://example.com/video2.m3u8|我的视频")
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    enabled = !isAdding,
-                    maxLines = 10
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                enabled = !isAdding && batchText.isNotBlank()
-            ) {
-                Text(text = if (isAdding) "添加中..." else "添加")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !isAdding
-            ) {
-                Text("取消")
-            }
-        }
-    )
 }
