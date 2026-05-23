@@ -32,8 +32,8 @@ android {
         applicationId = "com.catcatch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "v1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
