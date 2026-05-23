@@ -23,16 +23,20 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,8 +93,10 @@ fun SettingsScreen(
     var showConcurrentSegmentsDialog by remember { mutableStateOf(false) }
     var showDarkModeDialog by remember { mutableStateOf(false) }
     var showTranscodeModeDialog by remember { mutableStateOf(false) }
-    var showDirMethodDialog by remember { mutableStateOf(false) }
     var showMinDurationDialog by remember { mutableStateOf(false) }
+    var showSniffTimeoutDialog by remember { mutableStateOf(false) }
+    var showUrlSchemeDialog by remember { mutableStateOf(false) }
+    var showSniffModeSettings by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
 
     // 监听事件
@@ -122,6 +128,14 @@ fun SettingsScreen(
         }
     }
 
+    if (showSniffModeSettings) {
+        SniffModeSettingsScreen(
+            viewModel = viewModel,
+            onBack = { showSniffModeSettings = false }
+        )
+        return
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         CatCatchTopAppBar(title = "设置")
 
@@ -129,27 +143,12 @@ fun SettingsScreen(
             // 下载设置
             item {
                 SettingsSection(title = "下载设置") {
-                    // 目录选择方式
-                    SettingsItem(
-                        icon = Icons.Default.SwapHoriz,
-                        title = "目录选择方式",
-                        subtitle = if (state.useDirPicker) "目录选择器" else "手动输入路径",
-                        onClick = { showDirMethodDialog = true }
-                    )
                     // 下载目录
                     SettingsItem(
                         icon = Icons.Default.Folder,
                         title = "下载目录",
                         subtitle = state.downloadDir,
-                        onClick = {
-                            if (state.useDirPicker) {
-                                // 直接启动 SAF
-                                dirPickerLauncher.launch(null)
-                            } else {
-                                // 弹出输入对话框
-                                showDirInputDialog = true
-                            }
-                        }
+                        onClick = { showDirInputDialog = true }
                     )
                     SettingsItem(
                         icon = Icons.Default.Speed,
@@ -172,36 +171,53 @@ fun SettingsScreen(
                 }
             }
 
-            // 浏览器插件
+            // 浏览器
             item {
-                SettingsSection(title = "浏览器插件") {
+                SettingsSection(title = "浏览器") {
                     SettingsItem(
                         icon = Icons.Default.Language,
                         title = "URL Scheme",
                         subtitle = "catcatch://add",
-                        onClick = {
-                            clipboardManager.setText(
-                                AnnotatedString("""catcatch://add?url=&title=&headers={"origin":"","referer":""}&silent=true""")
-                            )
-                        }
+                        onClick = { showUrlSchemeDialog = true }
                     )
                     SettingsItem(
+                        icon = Icons.Default.Radar,
+                        title = "默认嗅探模式",
+                        subtitle = "按域名配置嗅探模式",
+                        onClick = { showSniffModeSettings = true }
+                    )
+                    SwitchSettingsItem(
                         icon = Icons.Default.VisibilityOff,
                         title = "静默添加模式",
                         subtitle = if (state.silentMode) "Deep Link 自动添加任务，跳过确认" else "Deep Link 填充表单，手动确认",
-                        onClick = { viewModel.updateSilentMode(!state.silentMode) }
+                        checked = state.silentMode,
+                        onCheckedChange = { viewModel.updateSilentMode(it) }
                     )
-                    SettingsItem(
+                    SwitchSettingsItem(
                         icon = Icons.Default.Lock,
                         title = "SSL 严格模式",
                         subtitle = if (state.sslStrictMode) "严格验证证书（推荐）" else "忽略证书错误，允许访问证书异常的网站",
-                        onClick = { viewModel.updateSslStrictMode(!state.sslStrictMode) }
+                        checked = state.sslStrictMode,
+                        onCheckedChange = { viewModel.updateSslStrictMode(it) }
+                    )
+                    SwitchSettingsItem(
+                        icon = Icons.Default.Block,
+                        title = "广告拦截",
+                        subtitle = if (state.adBlockEnabled) "已开启，自动过滤广告请求" else "已关闭",
+                        checked = state.adBlockEnabled,
+                        onCheckedChange = { viewModel.updateAdBlockEnabled(it) }
                     )
                     SettingsItem(
                         icon = Icons.Default.Speed,
                         title = "最短视频时长",
                         subtitle = if (state.minVideoDuration > 0) "低于 ${state.minVideoDuration} 秒的视频自动过滤" else "不过滤短视频",
                         onClick = { showMinDurationDialog = true }
+                    )
+                    SettingsItem(
+                        icon = Icons.Default.Timer,
+                        title = "嗅探超时",
+                        subtitle = "${state.sniffTimeout} 秒",
+                        onClick = { showSniffTimeoutDialog = true }
                     )
                 }
             }
@@ -222,9 +238,21 @@ fun SettingsScreen(
             item {
                 SettingsSection(title = "缓存管理") {
                     SettingsItem(
+                        icon = Icons.Default.Language,
+                        title = "浏览器缓存",
+                        subtitle = CacheManager.formatSize(state.browserCacheSize),
+                        onClick = { viewModel.clearBrowserCache() }
+                    )
+                    SettingsItem(
+                        icon = Icons.Default.DeleteSweep,
+                        title = "下载缓存",
+                        subtitle = CacheManager.formatSize(state.downloadCacheSize),
+                        onClick = { viewModel.clearDownloadCache() }
+                    )
+                    SettingsItem(
                         icon = Icons.Default.CleanHands,
-                        title = "清除缓存",
-                        subtitle = "当前缓存: ${CacheManager.formatSize(state.cacheSize)}",
+                        title = "全部清除",
+                        subtitle = "总缓存: ${CacheManager.formatSize(state.cacheSize)}",
                         onClick = { viewModel.clearCache() }
                     )
                 }
@@ -244,52 +272,7 @@ fun SettingsScreen(
         }
     }
 
-    // 目录选择方式对话框
-    if (showDirMethodDialog) {
-        val options = listOf(true to "目录选择器", false to "手动输入路径")
-        var selected by remember { mutableStateOf(state.useDirPicker) }
-        AlertDialog(
-            onDismissRequest = { showDirMethodDialog = false },
-            title = { Text("目录选择方式") },
-            text = {
-                Column {
-                    options.forEach { (value, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = selected == value,
-                                    onClick = { selected = value }
-                                )
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selected == value,
-                                onClick = { selected = value }
-                            )
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.updateUseDirPicker(selected)
-                    showDirMethodDialog = false
-                }) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDirMethodDialog = false }) { Text("取消") }
-            }
-        )
-    }
-
-    // 手动输入路径对话框
+    // 下载目录对话框（手动输入 + 目录选择器）
     if (showDirInputDialog) {
         var dirText by remember { mutableStateOf(state.downloadDir) }
         var pathError by remember { mutableStateOf<String?>(null) }
@@ -313,7 +296,7 @@ fun SettingsScreen(
                             dirText = it
                             pathError = null
                         },
-                        label = { Text("目录路径") },
+                        label = { Text("手动输入路径") },
                         placeholder = { Text("/storage/emulated/0/Download/CatCatch") },
                         singleLine = true,
                         isError = pathError != null,
@@ -323,12 +306,22 @@ fun SettingsScreen(
                             .padding(top = 16.dp)
                     )
 
-                    Text(
-                        text = "仅支持内部存储路径:\n• /storage/emulated/0/...\n\n如需使用 SD 卡，请选择「目录选择器」方式",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    TextButton(
+                        onClick = {
+                            showDirInputDialog = false
+                            dirPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                        Text("使用目录选择器（支持 SD 卡）")
+                    }
                 }
             },
             confirmButton = {
@@ -540,6 +533,43 @@ fun SettingsScreen(
         )
     }
 
+    // 嗅探超时对话框
+    if (showSniffTimeoutDialog) {
+        var inputText by remember { mutableStateOf(state.sniffTimeout.toString()) }
+        AlertDialog(
+            onDismissRequest = { showSniffTimeoutDialog = false },
+            title = { Text("嗅探超时") },
+            text = {
+                Column {
+                    Text(
+                        "页面嗅探等待时间（秒），范围 5-120。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it.filter { c -> c.isDigit() } },
+                        label = { Text("秒数") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val value = inputText.toIntOrNull() ?: AppPreferences.DEFAULT_SNIFF_TIMEOUT
+                    viewModel.updateSniffTimeout(value)
+                    showSniffTimeoutDialog = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSniffTimeoutDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
     // 最短视频时长过滤对话框
     if (showMinDurationDialog) {
         var inputText by remember { mutableStateOf(state.minVideoDuration.toString()) }
@@ -573,6 +603,49 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showMinDurationDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // URL Scheme 对话框
+    if (showUrlSchemeDialog) {
+        val schemeText = """catcatch://add?url=&title=&headers={"origin":"","referer":""}&silent=true"""
+        AlertDialog(
+            onDismissRequest = { showUrlSchemeDialog = false },
+            title = { Text("URL Scheme") },
+            text = {
+                Column {
+                    Text(
+                        text = "复制以下格式到浏览器插件或其他应用中使用：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = schemeText,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "参数说明：\n• url - M3U8 地址（必填）\n• title - 视频标题\n• headers - JSON 请求头\n• silent - 静默模式",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboardManager.setText(AnnotatedString(schemeText))
+                    Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                    showUrlSchemeDialog = false
+                }) { Text("复制") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUrlSchemeDialog = false }) { Text("关闭") }
             }
         )
     }
@@ -617,7 +690,7 @@ private fun SettingsItem(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp)
+                    .padding(start = 16.dp, end = 8.dp)
             ) {
                 Text(
                     text = title,
@@ -629,6 +702,54 @@ private fun SettingsItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SwitchSettingsItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
         }
     }
 }

@@ -73,6 +73,12 @@ interface BookmarkDao {
     suspend fun updateSniffMode(id: Long, sniffMode: String): Int
 
     /**
+     * 批量更新书签嗅探模式
+     */
+    @Query("UPDATE bookmarks SET sniffMode = :sniffMode WHERE id IN (:ids)")
+    suspend fun updateSniffModeByIds(ids: List<Long>, sniffMode: String): Int
+
+    /**
      * 一次性获取所有书签（用于域名匹配）
      */
     @Query("SELECT * FROM bookmarks")

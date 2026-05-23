@@ -57,6 +57,14 @@ class SettingsRepository(
         it[AppPreferences.MIN_VIDEO_DURATION] ?: AppPreferences.DEFAULT_MIN_VIDEO_DURATION
     }
 
+    val adBlockEnabled: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.AD_BLOCK_ENABLED] ?: AppPreferences.DEFAULT_AD_BLOCK_ENABLED
+    }
+
+    val sniffTimeout: Flow<Int> = dataStore.data.map {
+        it[AppPreferences.SNIFF_TIMEOUT] ?: AppPreferences.DEFAULT_SNIFF_TIMEOUT
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -111,5 +119,13 @@ class SettingsRepository(
 
     suspend fun setMinVideoDuration(value: Int) {
         dataStore.edit { it[AppPreferences.MIN_VIDEO_DURATION] = value }
+    }
+
+    suspend fun setAdBlockEnabled(value: Boolean) {
+        dataStore.edit { it[AppPreferences.AD_BLOCK_ENABLED] = value }
+    }
+
+    suspend fun setSniffTimeout(value: Int) {
+        dataStore.edit { it[AppPreferences.SNIFF_TIMEOUT] = value }
     }
 }

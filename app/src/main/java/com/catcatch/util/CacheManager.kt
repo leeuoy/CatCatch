@@ -16,10 +16,40 @@ object CacheManager {
      * 计算总缓存大小（字节）
      */
     fun getCacheSize(context: Context): Long {
+        return getBrowserCacheSize(context) +
+            getDownloadCacheSize(context) +
+            getAppCacheSize(context)
+    }
+
+    /**
+     * 浏览器缓存大小
+     */
+    fun getBrowserCacheSize(context: Context): Long {
+        val cacheDir = context.cacheDir ?: return 0L
         var size = 0L
-        size += dirSize(context.cacheDir)
-        size += dirSize(context.getExternalFilesDir("transcode"))
+        cacheDir.listFiles()?.forEach { item ->
+            if (item.name != "downloads") {
+                size += if (item.isDirectory) dirSize(item) else item.length()
+            }
+        }
         return size
+    }
+
+    /**
+     * 下载缓存大小（转码临时 + 下载临时）
+     */
+    fun getDownloadCacheSize(context: Context): Long {
+        var size = 0L
+        size += dirSize(context.getExternalFilesDir("transcode"))
+        size += dirSize(File(context.cacheDir, "downloads"))
+        return size
+    }
+
+    /**
+     * APP 缓存大小（目前无额外缓存源）
+     */
+    fun getAppCacheSize(context: Context): Long {
+        return 0L
     }
 
     /**
@@ -38,10 +68,51 @@ object CacheManager {
      */
     fun clearCache(context: Context): Long {
         var cleared = 0L
-        cleared += deleteDirContents(context.cacheDir)
-        cleared += deleteDir(context.getExternalFilesDir("transcode"))
-        Log.i(TAG, "缓存清理完成: ${formatSize(cleared)}")
+        cleared += clearBrowserCache(context)
+        cleared += clearDownloadCache(context)
+        Log.i(TAG, "全部缓存清理完成: ${formatSize(cleared)}")
         return cleared
+    }
+
+    /**
+     * 清除浏览器缓存
+     */
+    fun clearBrowserCache(context: Context): Long {
+        val cacheDir = context.cacheDir ?: return 0L
+        var cleared = 0L
+        cacheDir.listFiles()?.forEach { item ->
+            if (item.name != "downloads") {
+                cleared += if (item.isDirectory) {
+                    val s = dirSize(item)
+                    item.deleteRecursively()
+                    s
+                } else {
+                    val s = item.length()
+                    item.delete()
+                    s
+                }
+            }
+        }
+        Log.i(TAG, "浏览器缓存清理完成: ${formatSize(cleared)}")
+        return cleared
+    }
+
+    /**
+     * 清除下载缓存
+     */
+    fun clearDownloadCache(context: Context): Long {
+        var cleared = 0L
+        cleared += deleteDir(context.getExternalFilesDir("transcode"))
+        cleared += deleteDir(File(context.cacheDir, "downloads"))
+        Log.i(TAG, "下载缓存清理完成: ${formatSize(cleared)}")
+        return cleared
+    }
+
+    /**
+     * 清除 APP 缓存
+     */
+    fun clearAppCache(context: Context): Long {
+        return 0L
     }
 
     /**

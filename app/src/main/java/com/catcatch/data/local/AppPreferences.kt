@@ -19,6 +19,8 @@ object AppPreferences {
     val BROWSER_TABS = stringPreferencesKey("browser_tabs")  // 浏览器标签页 JSON
     val BROWSER_SSL_STRICT = booleanPreferencesKey("browser_ssl_strict")  // SSL 严格模式
     val MIN_VIDEO_DURATION = intPreferencesKey("min_video_duration")  // 最短视频时长过滤（秒）
+    val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")  // 广告拦截开关
+    val SNIFF_TIMEOUT = intPreferencesKey("sniff_timeout")  // 嗅探超时（秒）
 
     // 默认值
     const val DEFAULT_DOWNLOAD_DIR = "/storage/emulated/0/Download/CatCatch"
@@ -30,4 +32,6 @@ object AppPreferences {
     const val DEFAULT_SILENT_MODE = false
     const val DEFAULT_BROWSER_SSL_STRICT = false  // 默认忽略证书错误
     const val DEFAULT_MIN_VIDEO_DURATION = 60  // 默认最短视频时长（秒）
+    const val DEFAULT_AD_BLOCK_ENABLED = true  // 默认开启广告拦截
+    const val DEFAULT_SNIFF_TIMEOUT = 30  // 默认嗅探超时（秒）
 }

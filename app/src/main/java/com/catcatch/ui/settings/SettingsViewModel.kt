@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.content.Context
 import com.catcatch.data.local.AppPreferences
+import com.catcatch.data.local.BookmarkDao
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.util.CacheManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -33,7 +34,12 @@ data class SettingsState(
     val silentMode: Boolean = AppPreferences.DEFAULT_SILENT_MODE,
     val sslStrictMode: Boolean = AppPreferences.DEFAULT_BROWSER_SSL_STRICT,
     val minVideoDuration: Int = AppPreferences.DEFAULT_MIN_VIDEO_DURATION,
-    val cacheSize: Long = 0
+    val adBlockEnabled: Boolean = AppPreferences.DEFAULT_AD_BLOCK_ENABLED,
+    val sniffTimeout: Int = AppPreferences.DEFAULT_SNIFF_TIMEOUT,
+    val cacheSize: Long = 0,
+    val browserCacheSize: Long = 0,
+    val downloadCacheSize: Long = 0,
+    val appCacheSize: Long = 0
 )
 
 /**
@@ -49,6 +55,7 @@ sealed interface SettingsEvent {
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
+    private val bookmarkDao: BookmarkDao,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -80,17 +87,28 @@ class SettingsViewModel @Inject constructor(
                     arrayOf(dark, transcode, silent, sslStrict, minDuration)
                 }
             ) { first, second ->
+                arrayOf(*first, *second)
+            }.combine(
+                combine(
+                    settingsRepository.adBlockEnabled,
+                    settingsRepository.sniffTimeout
+                ) { adBlock, timeout ->
+                    arrayOf(adBlock, timeout)
+                }
+            ) { firstTwo, third ->
                 SettingsState(
-                    downloadDir = first[0] as String,
-                    downloadDirUri = first[1] as String?,
-                    useDirPicker = first[2] as Boolean,
-                    maxConcurrentTasks = first[3] as Int,
-                    maxConcurrentSegments = first[4] as Int,
-                    darkMode = second[0] as Int,
-                    transcodeMode = second[1] as Int,
-                    silentMode = second[2] as Boolean,
-                    sslStrictMode = second[3] as Boolean,
-                    minVideoDuration = second[4] as Int
+                    downloadDir = firstTwo[0] as String,
+                    downloadDirUri = firstTwo[1] as String?,
+                    useDirPicker = firstTwo[2] as Boolean,
+                    maxConcurrentTasks = firstTwo[3] as Int,
+                    maxConcurrentSegments = firstTwo[4] as Int,
+                    darkMode = firstTwo[5] as Int,
+                    transcodeMode = firstTwo[6] as Int,
+                    silentMode = firstTwo[7] as Boolean,
+                    sslStrictMode = firstTwo[8] as Boolean,
+                    minVideoDuration = firstTwo[9] as Int,
+                    adBlockEnabled = third[0] as Boolean,
+                    sniffTimeout = third[1] as Int
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -103,7 +121,9 @@ class SettingsViewModel @Inject constructor(
                     transcodeMode = newState.transcodeMode,
                     silentMode = newState.silentMode,
                     sslStrictMode = newState.sslStrictMode,
-                    minVideoDuration = newState.minVideoDuration
+                    minVideoDuration = newState.minVideoDuration,
+                    adBlockEnabled = newState.adBlockEnabled,
+                    sniffTimeout = newState.sniffTimeout
                 ) }
             }
         }
@@ -163,18 +183,55 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setMinVideoDuration(value.coerceIn(0, 600)) }
     }
 
+    fun updateAdBlockEnabled(value: Boolean) {
+        viewModelScope.launch { settingsRepository.setAdBlockEnabled(value) }
+    }
+
+    fun updateSniffTimeout(value: Int) {
+        viewModelScope.launch { settingsRepository.setSniffTimeout(value.coerceIn(5, 120)) }
+    }
+
     fun loadCacheSize() {
         viewModelScope.launch {
-            val size = CacheManager.getCacheSize(context)
-            _state.update { it.copy(cacheSize = size) }
+            val browserSize = CacheManager.getBrowserCacheSize(context)
+            val downloadSize = CacheManager.getDownloadCacheSize(context)
+            val appSize = CacheManager.getAppCacheSize(context)
+            _state.update { it.copy(
+                cacheSize = browserSize + downloadSize + appSize,
+                browserCacheSize = browserSize,
+                downloadCacheSize = downloadSize,
+                appCacheSize = appSize
+            ) }
         }
     }
 
     fun clearCache() {
         viewModelScope.launch {
             CacheManager.clearCache(context)
-            _state.update { it.copy(cacheSize = 0) }
+            _state.update { it.copy(cacheSize = 0, browserCacheSize = 0, downloadCacheSize = 0, appCacheSize = 0) }
             _event.emit(SettingsEvent.ShowMessage("缓存已清除"))
+        }
+    }
+
+    fun clearBrowserCache() {
+        viewModelScope.launch {
+            CacheManager.clearBrowserCache(context)
+            _state.update { it.copy(
+                browserCacheSize = 0,
+                cacheSize = it.downloadCacheSize + it.appCacheSize
+            ) }
+            _event.emit(SettingsEvent.ShowMessage("浏览器缓存已清除"))
+        }
+    }
+
+    fun clearDownloadCache() {
+        viewModelScope.launch {
+            CacheManager.clearDownloadCache(context)
+            _state.update { it.copy(
+                downloadCacheSize = 0,
+                cacheSize = it.browserCacheSize + it.appCacheSize
+            ) }
+            _event.emit(SettingsEvent.ShowMessage("下载缓存已清除"))
         }
     }
 
@@ -189,4 +246,56 @@ class SettingsViewModel @Inject constructor(
         )
         return validPrefixes.any { path.startsWith(it) }
     }
+
+    /**
+     * 获取书签按域名分组，每组包含该域名的嗅探模式
+     */
+    suspend fun getBookmarkDomains(): List<DomainSniffConfig> {
+        return try {
+            val bookmarks = bookmarkDao.getAllOnce()
+            bookmarks
+                .groupBy { extractDomain(it.url) }
+                .filter { it.key.isNotEmpty() }
+                .map { (domain, list) ->
+                    DomainSniffConfig(
+                        domain = domain,
+                        sampleTitle = list.first().title.ifEmpty { domain },
+                        sniffMode = list.firstOrNull { it.sniffMode.isNotEmpty() }?.sniffMode ?: "",
+                        bookmarkIds = list.map { it.id }
+                    )
+                }
+                .sortedBy { it.domain }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * 更新某个域名下所有书签的嗅探模式
+     */
+    fun updateDomainSniffMode(bookmarkIds: List<Long>, sniffMode: String) {
+        viewModelScope.launch {
+            bookmarkDao.updateSniffModeByIds(bookmarkIds, sniffMode)
+            _event.emit(SettingsEvent.ShowMessage("嗅探模式已更新"))
+        }
+    }
+
+    private fun extractDomain(url: String): String {
+        return try {
+            val uri = java.net.URI(url)
+            uri.host?.removePrefix("www.") ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
 }
+
+/**
+ * 域名嗅探配置
+ */
+data class DomainSniffConfig(
+    val domain: String,
+    val sampleTitle: String,
+    val sniffMode: String,
+    val bookmarkIds: List<Long>
+)
