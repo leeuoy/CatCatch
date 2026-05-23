@@ -1,66 +1,115 @@
-# CatCatch 猫抓
+# CatCatch
 
-M3U8 视频流下载器，从浏览器嗅探到本地下载转码，一站式完成。
+> M3U8 视频流下载器 — 从浏览器嗅探到本地下载转码，一站式完成。
+
+[![Release](https://img.shields.io/github/v/release/echo-125/CatCatch)](https://github.com/echo-125/CatCatch/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-green)](https://developer.android.com/about/versions/oreo)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 ---
 
-## 技术栈
+## 功能特性
 
-| 组件 | 版本 | 用途 |
+### 内置浏览器 + 智能嗅探
+
+- 内置浏览器直接浏览网页，自动嗅探 M3U8/HLS 视频流
+- 5 种嗅探模式（自动 / 网络拦截 / DOM 监听 / 深度扫描 / 伪装）
+- 支持加密视频（AES-128-CBC 自动解密）
+- 按域名配置嗅探模式，书签持久化绑定
+
+### 高速下载
+
+- 多线程并发分片下载（默认 8 并发，可配置 4/16/32）
+- 断点续传，自动重试（指数退避）
+- 多任务队列管理（最多 3 个同时下载）
+- 部分分片失败时智能跳过，>=80% 成功率继续合并保存
+
+### 转码与输出
+
+- TS → MP4 自动转码（FFmpeg-kit / 系统原生 双后端）
+- 自定义下载目录，支持 SD 卡（SAF）
+- 下载完成通知，支持直接播放和打开目录
+
+### 浏览器联动
+
+- URL Scheme：`catcatch://add?url=...&title=...`
+- 浏览器分享（ACTION_SEND）
+- 静默模式：一键自动添加下载任务
+
+### 更多功能
+
+- 广告拦截（多层过滤，可配置开关）
+- 书签管理（Favicon 自动获取）
+- 多标签页浏览
+- 深色模式（跟随系统 / 浅色 / 深色）
+- SSL 严格模式（可选）
+
+---
+
+## 安装
+
+从 [Releases](https://github.com/echo-125/CatCatch/releases) 页面下载最新 APK 安装。
+
+```
+最低版本：Android 8.0（API 26）
+```
+
+---
+
+## 快速开始
+
+### 方式一：内置浏览器
+
+1. 打开 App → 窗口（浏览器）
+2. 输入视频网站地址，浏览目标页面
+3. 嗅探到 M3U8 后自动弹出结果面板
+4. 选择链接 → 添加下载
+
+### 方式二：手动添加
+
+1. 复制 M3U8 链接
+2. 打开 App → 主页 → 粘贴链接
+3. 点击「开始下载」
+
+### 方式三：浏览器插件联动
+
+1. 在外部浏览器中嗅探到 M3U8 链接
+2. 通过 URL Scheme 或分享功能发送到 CatCatch
+3. 自动添加下载任务（静默模式）或手动确认
+
+---
+
+## 设置
+
+| 设置项 | 说明 |
+|--------|------|
+| 下载目录 | 手动输入或 SAF 选择器（支持 SD 卡） |
+| 并发任务数 | 1-5 个同时下载 |
+| 分片并发数 | 4 / 8 / 16 / 32 |
+| 转码模式 | FFmpeg-kit（推荐）/ 系统原生 / 自动 |
+| 静默添加 | Deep Link 自动添加任务，跳过确认 |
+| 广告拦截 | 自动过滤广告请求（默认开启） |
+| 嗅探超时 | 页面嗅探等待时间（默认 30 秒） |
+| 默认嗅探模式 | 按域名配置嗅探策略 |
+| SSL 严格模式 | 严格校验证书（默认关闭） |
+| 深色模式 | 跟随系统 / 浅色 / 深色 |
+| 缓存管理 | 分类清理：浏览器缓存 / 下载缓存 |
+
+---
+
+## URL Scheme
+
+```
+catcatch://add?url={M3U8_URL}&title={标题}&headers={JSON}
+```
+
+| 参数 | 必填 | 说明 |
 |------|------|------|
-| Kotlin | 2.0.0 | 开发语言 |
-| Jetpack Compose (BOM) | 2024.06.00 | 声明式 UI |
-| Material 3 | — | 设计系统 |
-| Hilt | 2.51.1 | 依赖注入 |
-| Room | 2.6.1 | 本地数据库 |
-| DataStore | 1.1.1 | 配置持久化 |
-| OkHttp | 4.12.0 | HTTP 客户端 |
-| Coil | 2.6.0 | 图片加载（浏览器 Favicon） |
-| FFmpeg-kit | 6.0-2.LTS | 视频转码 |
-| Coroutines + Flow | 1.8.1 | 异步和响应式 |
-| WindowSizeClass | — | 响应式布局 |
-| Compile/Target SDK | 34 | — |
-| Min SDK | 26 | Android 8.0+ |
+| `url` | 是 | M3U8 播放列表地址 |
+| `title` | 否 | 视频标题（自动填充文件名） |
+| `headers` | 否 | JSON 请求头，如 `{"origin":"https://example.com"}` |
 
-## 构建
-
-```bash
-# 调试版
-./gradlew assembleDebug
-
-# 发布版（混淆 + 资源缩减）
-./gradlew assembleRelease
-
-# 安装到设备
-./gradlew installDebug
-```
-
-## 项目结构
-
-```
-app/src/main/java/com/catcatch/
-├── CatCatchApp.kt           # Application 入口，Hilt 容器 + 通知渠道
-├── data/
-│   ├── local/               # Room 数据库、DAO、DataStore 配置、书签实体
-│   ├── remote/              # M3U8 解析器（编码检测、递归、加密）
-│   └── repository/          # 业务数据仓库（下载、设置）
-├── di/                      # Hilt 依赖注入模块
-├── domain/model/            # 领域模型（DownloadTask, Segment, M3U8Data）
-├── service/
-│   ├── DownloadService.kt   # 前台服务，任务队列，并发控制
-│   ├── SegmentDownloader.kt # 单分片下载，断点续传，AES 解密
-│   └── FFmpegConverter.kt   # 三后端转码，手写 muxer，SPS/PPS 提取
-├── ui/
-│   ├── browser/             # 内置浏览器（WebView、嗅探、书签、标签管理）
-│   ├── home/                # 添加任务页 + ViewModel
-│   ├── download/            # 下载管理页（多选、批量操作）
-│   ├── settings/            # 设置页 + ViewModel
-│   ├── task/                # 任务卡片组件
-│   ├── navigation/          # 响应式导航（底部栏/侧边栏）
-│   ├── components/          # 共享 UI 组件
-│   └── theme/               # Material 3 主题配置
-└── util/                    # 缓存管理、通知、权限
-```
+---
 
 ## 系统要求
 
@@ -68,715 +117,113 @@ app/src/main/java/com/catcatch/
 - 存储权限（Android 10 以下）/ SAF（Android 10+）
 - 通知权限（Android 13+）
 
-
-## 功能特性
-
-### M3U8 播放列表解析
-
-完整的 M3U8 播放列表解析引擎，支持从简单到复杂的各种 HLS 流。
-
-**解析流程：**
-
-```
-输入 URL
-  │
-  ▼
-HTTP GET 获取 M3U8 文本
-  │  ├─ 编码自动探测: UTF-8 → Big5 → GBK → GB2312 → apparent_encoding
-  │  └─ 验证 #EXTM3U 标记
-  ▼
-判断是否为 Master Playlist（包含 #EXT-X-STREAM-INF）
-  │
-  ├─ 是 → 解析所有子流，按 BANDWIDTH 降序排列，选择最高码率
-  │       递归解析（最大 5 层），相对路径自动转绝对路径
-  │
-  └─ 否 → 解析 Media Playlist
-          ├─ 逐行解析 #EXTINF 获取分片时长
-          ├─ 解析 #EXT-X-KEY 获取加密信息（METHOD / URI / IV）
-          ├─ 解析 #EXT-X-MEDIA-SEQUENCE 获取起始序号
-          ├─ 相对路径分片 URL 通过 URI.resolve() 转绝对路径
-          └─ 生成 Segment 列表（含加密元数据）
-```
-
-**关键细节：**
-- 编码探测顺序考虑了中文字幕流常见的 Big5/GBK 编码
-- `#EXT-X-KEY` 标签可出现在任意位置，影响其后的所有分片直到下一个 KEY 标签
-- 不支持 `SAMPLE-AES` 加密（样本级加密需专用解密器），会明确报错
-- 如果 M3U8 未指定 IV，自动使用媒体序列号的 16 字节大端序作为 IV（符合 HLS 规范）
-
 ---
 
-### 并发下载与断点续传
+## 开发
 
-基于 Kotlin 协程的高并发分片下载引擎，支持断点续传和智能重试。
+技术文档和开发指南请参阅 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
-**下载流程：**
+```bash
+# 调试版构建
+./gradlew assembleDebug
 
-```
-获取分片列表
-  │
-  ▼
-检查断点续传（已存在且非空的分片直接跳过）
-  │
-  ▼
-协程并发下载（Semaphore 控制，默认 8 并发）
-  │  ├─ 每个分片: downloadWithRetry（最多 3 次重试，指数退避 1s/2s/4s）
-  │  │   ├─ 快速路径: 非空文件直接跳过（避免 CDN 限流）
-  │  │   ├─ HTTP GET 下载，8KB 缓冲区流式写入
-  │  │   ├─ 下载后校验文件大小（非加密分片）
-  │  │   └─ 协程取消检查: ensureActive() 随时可中断
-  │  │
-  │  └─ 进度回调: 500ms 节流更新 UI，每 10% 输出里程碑日志
-  │
-  ▼
-检查失败分片 → 批量重试（最多 3 轮，间隔递增 2s/4s/6s）
-  │  ├─ 检测到 HTTP 401 → 自动刷新 M3U8 获取新鉴权 URL
-  │  │   ├─ 重新解析 M3U8 播放列表
-  │  │   ├─ 对比新旧 URL，确认是否真正更新
-  │  │   └─ 用新 URL 重试失败分片
-  │  │
-  │  └─ 仍有失败 → 标记任务 FAILED，报告失败分片编号
-  │
-  ▼
-全部分片就绪
-```
-
-**并发模型：**
-- **任务级**：最多 3 个下载任务同时运行（可配置 1-5），超出排队
-- **分片级**：每个任务内协程并发下载 TS 分片（可配置 4/8/16/32）
-- **转码**：下载合并后立即释放任务槽位，转码作为独立协程后台运行
-
-**断点续传策略：**
-- 分片文件名为 `segment_0.ts`, `segment_1.ts`, ...
-- 存在且大小 > 0 的分片直接跳过，不发 HTTP 请求
-- 任务重试时自动清除旧的视频元信息，避免残留
-
----
-
-### 加密视频解密
-
-支持 AES-128-CBC 加密的 HLS 流，自动解密透明处理。
-
-**解密流程：**
-
-```
-分片标记为加密（isEncrypted = true）
-  │
-  ▼
-获取密钥（带缓存）
-  │  ├─ ConcurrentHashMap<keyUri, keyBytes> 线程安全缓存
-  │  ├─ 缓存命中 → 直接返回
-  │  └─ 缓存未命中 → HTTP GET 下载密钥（复用任务 headers）
-  │      └─ 验证密钥长度 = 16 字节
-  ▼
-CipherInputStream 流式解密
-  │  ├─ 算法: AES/CBC/PKCS5Padding
-  │  ├─ 密钥: 从 M3U8 #EXT-X-KEY URI 下载
-  │  ├─ IV: M3U8 指定值 或 媒体序列号大端序
-  │  └─ 边下载边解密，内存占用恒定 8KB
-  ▼
-解密后文件写入磁盘
-  └─ 验证解密后文件非空
-```
-
-**设计要点：**
-- 使用 `CipherInputStream` 实现流式解密，不需要将整个分片加载到内存
-- 密钥缓存跨分片共享，同一加密流只下载一次密钥
-- 多协程并发访问密钥缓存安全（ConcurrentHashMap）
-
----
-
-### 分片合并与转码
-
-下载完成后，分片合并为完整 TS 文件，再转码为 MP4。
-
-**合并转码流程：**
-
-```
-全部分片下载完成
-  │
-  ▼
-按序号二进制合并所有 segment_*.ts → merged.ts
-  │  └─ 256KB 缓冲区，顺序写入
-  │
-  ▼
-清理临时分片文件
-  │
-  ▼
-提取视频元信息（分辨率、时长）
-  │  └─ MediaExtractor 解析，失败不阻塞主流程
-  │
-  ▼
-释放任务槽位，启动后台转码（不阻塞后续任务）
-  │
-  ▼
-TS → MP4 转码（三种后端可选）
-  │
-  ├─ FFmpeg-kit（mode=1, 推荐）
-  │   └─ ffmpeg -c copy -movflags +faststart
-  │      流复制，不重新编码，速度快（~0.6s/125MB）
-  │
-  ├─ 系统原生（mode=2）
-  │   └─ 三级降级管线:
-  │      1. MediaExtractor + MediaMuxer
-  │      2. 复制到 getExternalFilesDir 再试
-  │      3. 纯手写 TS→MP4 muxer（PTS/DTS 重写）
-  │         └─ 扫描原始字节提取 H.264 NAL
-  │            手动构建 ftyp + moov + mdat MP4 容器
-  │            从 TS 包解析 PTS 时间戳重写连续时间线
-  │
-  └─ 自动模式（mode=0）
-      └─ 系统原生优先 → FFmpeg-kit 降级
-  │
-  ▼
-SAF 复制到用户选择的目录 + 清理临时文件
-  │
-  ▼
-发送下载完成通知（含文件路径）
-```
-
-**转码方案对比（125MB 测试文件）：**
-
-| 指标 | FFmpeg-kit (mode=1) | 系统原生 (mode=2) | 自动 (mode=0) |
-|------|---------------------|-------------------|---------------|
-| 耗时 | **0.6s** | 4.9s | 5.1s |
-| 输出大小 | 121,182,582 B | 121,075,956 B | 121,075,956 B |
-| 时长精度 | ±0.019% | **±0.009%** | ±0.009% |
-| 兼容性 | 最佳 | 依赖系统 MediaExtractor | 系统原生优先 |
-
-**手写 muxer 技术亮点：**
-- 纯 Java/Kotlin 实现，不依赖系统 mediaserver
-- 从 TS 包解析 H.264 NAL unit，提取 SPS/PPS
-- 解析 SPS 获取视频分辨率（支持高 profile 和帧裁剪）
-- 从 PES 头部提取 PTS 时间戳，构建可变帧时长 stts 表
-- H.264 SPS/PPS 自动注入（csd-0/csd-1 无效时从 TS 提取，TS 包解析 + 原始字节扫描双保险）
-
----
-
-### 多任务队列管理
-
-前台服务管理下载队列，支持任务的完整生命周期控制。
-
-**任务状态流转：**
-
-```
-PENDING（排队等待）
-  │
-  ▼
-DOWNLOADING（下载中）── 可取消 ──→ CANCELLED
-  │                                   │
-  │ 失败                              │ 可重试
-  ▼                                   │
-FAILED ←──────────────────────────────┘
-  │
-  │ 全部分片完成
-  ▼
-MERGING（合并中）
-  │
-  ▼
-COMPLETED ──→ TRANSCODING（转码中，后台进行）
-                │
-                ├─ 成功 → 更新为 COMPLETED（含分辨率/文件大小）
-                └─ 失败 → 保留 TS 文件，标记 FAILED
-```
-
-**队列管理：**
-- `LinkedHashSet` 任务队列 + `ConcurrentHashMap<Long, Job>` 活跃任务
-- `Mutex` 保护调度器，避免并发竞态
-- 任务完成/取消后自动从队列取下一个排队任务
-- 前台服务通知显示当前下载/转码数量
-- 所有任务和转码完成后自动停止服务
-
-**批量操作：**
-- 多选模式：长按进入，底部批量操作栏滑入
-- 全选/取消全选
-- 批量开始（仅限 FAILED/CANCELLED/PENDING 状态）
-- 批量删除
-
----
-
-### 浏览器插件联动
-
-通过 URL Scheme 唤起 App，支持多种触发方式，实现浏览器嗅探视频后一键下载。
-
-**Deep Link 处理流程：**
-
-```
-触发方式
-  ├─ URL Scheme: catcatch://add?url=...&title=...&headers={...}
-  ├─ 浏览器分享: ACTION_SEND Intent（text/plain）
-  └─ Deep Link: HTTP/HTTPS 链接在浏览器中打开
-  │
-  ▼
-MainActivity.handleDeepLink() 解析 Intent
-  │  └─ 仅允许 HTTP/HTTPS 协议，headers 过滤常用头
-  │
-  ▼
-构建 DeepLinkData，设置 CatCatchApp.pendingDeepLink
-  │
-  ▼
-HomeViewModel.init 延迟 100ms 后读取 pendingDeepLink
-  │  └─ 消费后清空，一次性使用
-  ▼
-根据全局静默模式决定行为
-  │
-  ├─ 静默模式开启
-  │   └─ 去重检查 → 直接添加任务 → 启动下载
-  │       用户看到 Snackbar 提示 "静默添加: 文件名"
-  │
-  └─ 静默模式关闭
-      └─ 填充表单（URL + 文件名 + 请求头），等待用户确认
-```
-
-**URL Scheme 参数：**
-
-| 参数 | 必填 | 说明 |
-|------|------|------|
-| `url` | 是 | M3U8 播放列表 URL |
-| `title` | 否 | 视频标题，自动填充文件名 |
-| `headers` | 否 | JSON 请求头，如 `{"origin":"...","referer":"..."}` |
-
-**智能粘贴：**
-支持 `url|文件名|请求头` 格式的一键解析，从浏览器插件复制后直接粘贴自动填充所有字段。
-
----
-
-### 缓存与存储管理
-
-**存储适配：**
-- Android 10+：支持 SAF（Storage Access Framework）目录选择器
-- Android 10 以下：直接文件路径写入
-- 默认保存到 `/storage/emulated/0/Download/CatCatch`
-- 支持手动输入内部存储路径 或 SAF 选择器（含 SD 卡）
-
-**缓存管理：**
-- 启动时自动清理 cacheDir 和 transcode 临时目录
-- 设置页显示当前缓存大小，一键手动清理
-- 下载目录中的临时分片文件在合并后自动删除
-
----
-
-## 界面说明
-
-### 添加任务页（主页）
-
-主页是添加下载任务的入口，采用居中的卡片式布局。
-
-```
-┌─────────────────────────────────┐
-│         CatCatch 猫抓            │ ← 透明毛玻璃标题栏
-├─────────────────────────────────┤
-│                                 │
-│  ┌───────────────────────────┐  │
-│  │     添加下载任务            │  │ ← ElevatedCard（20dp 圆角）
-│  │                           │  │
-│  │  ┌───────────────────[📋] │  │ ← M3U8 链接输入框（2-4行，带粘贴按钮）
-│  │  │ https://example...    │  │
-│  │  └───────────────────────┘  │
-│  │                           │  │
-│  │  [     智能粘贴     ]      │  │ ← 智能粘贴按钮（解析 url|文件名|请求头）
-│  │                           │  │
-│  │  ┌───────────────────────┐  │ │ ← 文件名输入框（可选，自动生成）
-│  │  │ 文件名（可选）         │  │
-│  │  └───────────────────────┘  │
-│  │                           │  │
-│  │  ┌───────────────────────┐  │ │ ← 请求头输入框（可选，JSON 格式）
-│  │  │ {"origin":"..."}      │  │
-│  │  └───────────────────────┘  │
-│  │                           │  │
-│  │  [  ＋ 开始下载  ]         │  │ ← 主按钮（48dp 高，Teal 主色）
-│  │                           │  │
-│  │  [     批量添加     ]      │  │ ← 批量添加按钮（OutlinedButton）
-│  └───────────────────────────┘  │
-│                                 │
-└─────────────────────────────────┘
-```
-
-**交互说明：**
-- **智能粘贴**：一键解析 `url|文件名|请求头` 格式，自动填充三个输入框
-- **M3U8 链接输入框**：右侧粘贴图标，点击直接粘贴剪贴板内容
-- **文件名**：留空时自动从 URL 提取，重名自动追加 (1)、(2) 后缀
-- **请求头**：支持 JSON 格式 `{"key":"value"}` 或 `key: value` 每行一个
-- **批量添加**：弹出对话框，每行一个任务，格式 `链接|文件名|请求头`
-
-**小窗极简模式（高度 < 400dp）：**
-- 隐藏标题文字和文件名/请求头输入框
-- 仅保留 M3U8 链接输入框 + 智能粘贴 + 开始下载按钮
-- 文件名、请求头、批量添加收入可折叠的「高级选项」区域
-- 减小内边距，适配小窗/分屏场景
-
-**批量添加对话框：**
-
-```
-┌─────────────────────────────────┐
-│  批量添加任务                    │
-│                                 │
-│  每行一个任务，格式：             │
-│  链接|文件名|请求头JSON           │
-│                                 │
-│  ┌───────────────────────────┐  │
-│  │ https://example.com/v1... │  │
-│  │ https://example.com/v2... │  │
-│  │                           │  │
-│  └───────────────────────────┘  │
-│                                 │
-│            [取消]  [添加]        │
-└─────────────────────────────────┘
+# 发布版构建
+./gradlew assembleRelease
 ```
 
 ---
 
-### 下载管理页
+## 许可证
 
-下载管理页展示所有下载任务，支持多选批量操作。
-
-**正常模式：**
-
-```
-┌─────────────────────────────────┐
-│ 下载管理  ●3 ●1 ●2    [多选][清除]│ ← 标题栏 + 统计圆点 + 操作按钮
-├─────────────────────────────────┤  （蓝=下载中 绿=完成 红=失败）
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │▌video_1.mp4          [完成] │ │ ← 状态色条（左侧4dp）+ 状态标签
-│ │▌ 1920x1080 · 5:58 · 121MB  │ │ ← 完成信息：分辨率 · 时长 · 大小
-│ │▌                    [🗑]   │ │ ← 删除按钮
-│ └─────────────────────────────┘ │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │▌episode_2.mp4       [下载中]│ │
-│ │▌ ████████░░ 67% · 2.5MB/s  │ │ ← 进度条 + 百分比 + 速度
-│ │▌ 53/80 片段          [⏹] [🗑]││ ← 分片进度 + 取消/删除
-│ └─────────────────────────────┘ │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │▌movie_3.mp4          [失败]│ │
-│ │▌ 12 个分片下载失败          │ │ ← 错误信息（红色）
-│ │▌                   [🔄] [🗑]││ ← 重试/删除
-│ └─────────────────────────────┘ │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │▌live_4.mp4           [合并中]││
-│ │▌ 🔄 合并中...               │ │ ← 合并/转码动画图标
-│ └─────────────────────────────┘ │
-│                                 │
-└─────────────────────────────────┘
-```
-
-**多选模式：**
-
-```
-┌─────────────────────────────────┐
-│ 下载管理  ●3 ●1    [全选][✕]    │ ← 标题栏切换为多选按钮
-├─────────────────────────────────┤
-│ ┌─────────────────────────────┐ │
-│ │☑ video_1.mp4                │ │ ← Checkbox 替代状态标签
-│ └─────────────────────────────┘ │
-│ ┌─────────────────────────────┐ │
-│ │☐ episode_2.mp4              │ │
-│ └─────────────────────────────┘ │
-│                                 │
-├─────────────────────────────────┤
-│ 已选 1 项      [批量开始][批量删除]│ ← 底部批量操作栏（滑入动画）
-└─────────────────────────────────┘
-```
-
-**任务卡片设计：**
-- **左侧状态色条**（4dp 宽）：PENDING=灰、DOWNLOADING=蓝、MERGING=橙、COMPLETED=绿、FAILED=红、CANCELLED=灰
-- **紧凑布局**：信息和操作按钮在同一行，图标按钮 28dp
-- **状态特定信息**：
-  - 下载中：进度条 + 百分比 + 速度 + 分片数
-  - 已完成：分辨率 + 时长 + 文件大小
-  - 失败：错误信息（红色文字，单行截断）
-  - 合并中/转码中：旋转图标 + 状态文字
-- **交互**：长按进入多选模式，点击切换选中状态
-
-**空状态：**
-当没有下载任务时，居中显示下载图标和提示文字「暂无下载任务 / 在主页添加 M3U8 链接开始下载」。
+[MIT License](LICENSE)
 
 ---
 
-### 设置页
+# CatCatch
 
-设置页采用 LazyColumn 分组布局，每组有标题和卡片列表。
+> M3U8 video stream downloader — from browser sniffing to local download and transcoding, all-in-one.
 
-```
-┌─────────────────────────────────┐
-│           设置                    │ ← 标题栏
-├─────────────────────────────────┤
-│                                 │
-│  下载设置                        │ ← 分组标题
-│  ┌─────────────────────────────┐│
-│  │ 🔄 目录选择方式              ││ ← 目录选择器 / 手动输入路径
-│  │    目录选择器                ││
-│  ├─────────────────────────────┤│
-│  │ 📁 下载目录                  ││ ← SAF 选择器 或 路径输入
-│  │    /storage/.../CatCatch   ││
-│  ├─────────────────────────────┤│
-│  │ ⚡ 最大并发任务数            ││ ← 1 / 2 / 3 / 5
-│  │    3                        ││
-│  ├─────────────────────────────┤│
-│  │ 💻 每任务并发分片数          ││ ← 4 / 8 / 16 / 32
-│  │    8                        ││
-│  ├─────────────────────────────┤│
-│  │ 🎬 转码模式                  ││ ← FFmpeg-kit / 自动 / 系统原生
-│  │    FFmpeg-kit（推荐）        ││
-│  └─────────────────────────────┘│
-│                                 │
-│  浏览器插件                      │
-│  ┌─────────────────────────────┐│
-│  │ 🌐 URL Scheme               ││ ← 点击复制 scheme 到剪贴板
-│  │    catcatch://add           ││
-│  ├─────────────────────────────┤│
-│  │ 🔇 静默添加模式              ││ ← 开启/关闭开关
-│  │    Deep Link 自动添加任务    ││
-│  ├─────────────────────────────┤│
-│  │ 🔒 SSL 严格模式              ││ ← 开启/关闭开关（默认关闭）
-│  │    忽略 SSL 证书错误         ││
-│  └─────────────────────────────┘│
-│                                 │
-│  外观                            │
-│  ┌─────────────────────────────┐│
-│  │ 🎨 深色模式                  ││ ← 跟随系统 / 浅色 / 深色
-│  │    跟随系统                  ││
-│  └─────────────────────────────┘│
-│                                 │
-│  缓存管理                        │
-│  ┌─────────────────────────────┐│
-│  │ 🧹 清除缓存                  ││ ← 显示当前缓存大小
-│  │    当前缓存: 45.2 MB        ││
-│  └─────────────────────────────┘│
-│                                 │
-│  关于                            │
-│  ┌─────────────────────────────┐│
-│  │ ℹ️ 版本                      ││
-│  │    1.0.0                    ││
-│  └─────────────────────────────┘│
-│                                 │
-└─────────────────────────────────┘
-```
+## Features
 
-**设置项说明：**
+### Built-in Browser + Smart Sniffing
 
-| 设置项 | 选项 | 说明 |
-|--------|------|------|
-| 目录选择方式 | 目录选择器 / 手动输入 | SAF 支持 SD 卡，手动输入仅支持内部存储 |
-| 下载目录 | — | 默认 `/storage/emulated/0/Download/CatCatch` |
-| 最大并发任务数 | 1/2/3/5 | 同时运行的下载任务数 |
-| 每任务并发分片数 | 4/8/16/32 | 单任务内分片并发下载数 |
-| 转码模式 | FFmpeg-kit/自动/系统原生 | FFmpeg-kit 速度最快，系统原生时长精度更高 |
-| 静默添加模式 | 开/关 | 开启后 Deep Link 直接添加任务跳过确认 |
-| SSL 严格模式 | 开/关 | 默认关闭，开启后严格校验证书（部分网站可能无法访问） |
-| 深色模式 | 跟随系统/浅色/深色 | Material 3 动态主题 |
+- Browse web pages directly in the app, automatically sniff M3U8/HLS video streams
+- 5 sniffing modes (Auto / Network Intercept / DOM Monitor / Deep Scan / Disguise)
+- Encrypted video support (AES-128-CBC auto-decryption)
+- Per-domain sniffing mode configuration with bookmark persistence
 
----
+### High-Speed Download
 
-### 响应式布局
+- Multi-threaded concurrent segment download (8 concurrent by default, configurable 4/16/32)
+- Resume broken downloads, auto-retry with exponential backoff
+- Multi-task queue management (up to 3 concurrent downloads)
+- Smart partial download: skip failed segments, continue merging at >=80% success rate
 
-App 根据屏幕方向和宽度自动切换导航方式。
+### Transcoding & Output
+
+- TS → MP4 auto-transcoding (FFmpeg-kit / system native dual backend)
+- Custom download directory with SD card support (SAF)
+- Download completion notification with play and open directory options
+
+### Browser Integration
+
+- URL Scheme: `catcatch://add?url=...&title=...`
+- Browser share (ACTION_SEND)
+- Silent mode: one-click auto-add download tasks
+
+### More Features
+
+- Ad blocking (multi-layer filtering, configurable)
+- Bookmark management (auto Favicon fetching)
+- Multi-tab browsing
+- Dark mode (follow system / light / dark)
+- SSL strict mode (optional)
+
+## Installation
+
+Download the latest APK from [Releases](https://github.com/echo-125/CatCatch/releases).
 
 ```
-竖屏 / 横屏窄屏 (<600dp)          横屏中屏 (600-840dp)          横屏宽屏 (>840dp)
-┌─────────────────┐          ┌──┬────────────────┐          ┌──┬────────────────┐
-│                 │          │  │                │          │  │                │
-│    页面内容      │          │导│    页面内容     │          │导│    页面内容     │
-│                 │          │航│                │          │航│                │
-│                 │          │栏│                │          │栏│                │
-├─────────────────┤          │  │                │          │  │                │
-│ 🏠 添加         │          │  │                │          │  │                │
-│ 📥 下载 ●3      │          │🏠│                │          │🏠│                │
-│ ⚙️ 设置         │          │📥│                │          │📥│                │
-└─────────────────┘          │⚙️│                │          │⚙️│                │
-   底部 NavigationBar         └──┴────────────────┘          └──┴────────────────┘
-                               左侧 NavigationRail            左侧 NavigationRail
-                               (内容区最大 720dp)
+Minimum: Android 8.0 (API 26)
 ```
 
-**导航栏特性：**
-- 下载页图标显示活跃任务数量角标
-- 底部栏和侧边栏共享相同的路由和状态
-- 内容区使用 `imePadding` 自动适配软键盘
+## Quick Start
 
----
+### 1. Built-in Browser
 
----
+1. Open App → Browser tab
+2. Navigate to a video website
+3. M3U8 detected → sniffing results panel appears
+4. Select link → Add download
 
-## 内置浏览器
+### 2. Manual Add
 
-### 功能概述
+1. Copy M3U8 link
+2. Open App → Home → Paste link
+3. Tap "Start Download"
 
-内置浏览器支持在 APP 内直接浏览网页并嗅探 M3U8 链接，无需跳转外部浏览器。
+### 3. Browser Plugin Integration
 
-### UI 布局
+1. Sniff M3U8 link in external browser
+2. Send to CatCatch via URL Scheme or Share
+3. Auto-add task (silent mode) or manual confirmation
 
-```
-┌──────────────────────────────────────┐
-│ [N] 🏠 ☆ [    URL 输入框    ✈/⟳] ← → │  ← 地址栏
-├──────────────────────────────────────┤
-│                                      │
-│  新标签页：书签 Grid 4 列展示        │
-│  浏览模式：WebView                   │
-│                               [📥]  │  ← 悬浮嗅探按钮
-├──────────────────────────────────────┤
-│       主页  窗口  下载  设置         │  ← APP 底部 tab 栏
-└──────────────────────────────────────┘
-```
-
-### 核心功能
-
-1. **多标签页管理**
-   - 新建、关闭、关闭全部、切换标签页
-   - 标签管理器（侧边栏覆盖，动画效果）
-   - 标签页持久化到 DataStore JSON，App 重启后恢复
-
-2. **两种状态模式**
-   - `NEW_TAB`：新标签页（书签 Grid 4 列展示 + Favicon）
-   - `BROWSING`：网页浏览（WebView + 地址栏）
-
-3. **地址栏设计**
-   - `[N]` 标签管理按钮（带黑色边框）
-   - `🏠` 主页按钮
-   - `☆` 书签按钮（五角星）
-   - `[URL 输入框 + ✈/⟳]` 输入框 + 发送/刷新按钮
-   - `← →` 后退/前进按钮
-
-4. **M3U8 嗅探（5 种模式）**
-   - 两层嗅探引擎：
-     - Kotlin 层：`shouldInterceptRequest()` 拦截原生网络请求
-     - JS 层：注入 `sniffer.js` 拦截 XHR/fetch、DOM 监听、深度扫描
-   - 5 种嗅探模式：AUTO（全部）、NETWORK（仅网络拦截）、DOM（仅 DOM 监听）、DEEP_SCAN（深度扫描）、DISGUISE（伪装模式）
-   - 按域名持久化嗅探模式绑定到书签，进入网站时自动应用
-   - 嗅探结果面板：链接卡片（文件名、来源标签、时长、大小估算、编解码器、分辨率选择），一键添加 / 全部添加
-
-5. **书签管理**
-   - Room 持久化存储（url 唯一索引）
-   - 添加/删除/编辑/多选批量删除
-   - 域名嗅探模式绑定
-   - 新标签页 4 列 Grid 展示 + Google S2 Favicon API
-
-6. **广告拦截**
-   - URL 关键词过滤（ad、ads、adv、advertisement 等）
-   - `shouldOverrideUrlLoading()` 拦截广告 URL
-
-7. **长按链接上下文菜单**
-   - "在新标签页中打开" + "复制链接"
-
-8. **其他功能**
-   - SSL 严格模式（设置页全局开关，默认忽略证书错误）
-   - 后退/前进导航（连接 WebView）
-   - 页面标题自动获取（用于文件名）
-   - 加载进度条和遮罩
-
----
-
-## 开发计划
-
-### 最高优先级 🔴
-
-| 任务 | 说明 | 状态 |
-|------|------|------|
-| 嗅探功能完善 | 支持 DASH manifest、直接 MP4/FLV 链接、HLS.js Blob URL | ❌ 待开发 |
-| 浏览器设置页面 | 嗅探超时、广告拦截开关、默认搜索引擎 | ❌ 待开发 |
-| 浏览器多窗口模式 | 分屏、画中画 | ❌ 待开发 |
-| Cookie/会话管理 | CookieManager 启用、持久化、清除浏览数据 | ❌ 待开发 |
-| UserAgent 管理 | 移动端/桌面/自定义 UA 切换 | ❌ 待开发 |
-
-### 中优先级
-
-| 任务 | 说明 | 状态 |
-|------|------|------|
-| 仅 WiFi 下载选项 | 设置页面添加开关 | ❌ 待开发 |
-| 浏览器历史记录 | 最近访问 + 完整浏览历史 | ❌ 待开发 |
-| 搜索引擎集成 | 地址栏支持搜索查询 | ❌ 待开发 |
-| 书签文件夹分类 | 文件夹分类 / 排序 / 搜索 | ❌ 待开发 |
-| 长按菜单扩展 | 后台打开、分享、下载 | ❌ 待开发 |
-
-### 低优先级
-
-| 任务 | 说明 | 状态 |
-|------|------|------|
-| WorkManager 替代 Foreground Service | 更好的系统集成 | ❌ 待开发 |
-| 任务排序和筛选 | 下载列表排序和筛选 | ❌ 待开发 |
-| 下载历史搜索 | 搜索下载历史 | ❌ 待开发 |
-| 导出/导入任务列表 | 备份和恢复任务 | ❌ 待开发 |
-| 浏览器手势操作 | 左滑返回、右滑前进、下拉刷新 | ❌ 待开发 |
-| 页面内查找 | Find in Page | ❌ 待开发 |
-| 下载速度限制 | 每任务速度限制 | ❌ 待开发 |
-| 网站权限管理 | 按域名配置 JS/弹窗/通知 | ❌ 待开发 |
-
----
-
-## 技术实现
-
-### 状态管理
-
-```kotlin
-data class BrowserState(
-    val tabs: List<Tab> = listOf(Tab()),
-    val activeTabId: String = tabs.firstOrNull()?.id ?: "",
-    val mode: BrowserMode = BrowserMode.NEW_TAB,
-    val isTabManagerOpen: Boolean = false,
-    val sniffedLinks: List<SniffedLink> = emptyList(),
-    val siteConfig: SiteConfig? = null,
-    val logs: List<String> = emptyList(),
-    val success: String? = null,
-    val error: String? = null
-)
-
-data class Tab(
-    val id: String = UUID.randomUUID().toString(),
-    val url: String = "",
-    val title: String = "新标签页",
-    val isLoading: Boolean = false,
-    val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false,
-    val isBookmarked: Boolean = false,
-    val sniffedLinks: List<SniffedLink> = emptyList(),
-    val sniffState: SniffState = SniffState.IDLE,
-    val sniffProgress: String = ""
-)
-```
-
-### JS Bridge 通信
-
-```kotlin
-class SnifferBridge(
-    private val onM3u8Found: (url: String, headers: Map<String, String>) -> Unit,
-    private val onLog: (message: String) -> Unit,
-    private val onTitle: (title: String) -> Unit
-) {
-    @JavascriptInterface
-    fun onM3u8Found(url: String, headersJson: String) { ... }
-
-    @JavascriptInterface
-    fun onLog(message: String) { ... }
-
-    @JavascriptInterface
-    fun onTitle(title: String) { ... }
-}
-```
-
-### 嗅探脚本 (sniffer.js)
-
-- 拦截 XMLHttpRequest.open/send
-- 拦截 window.fetch
-- MutationObserver 监听 <video> 元素
-- 深度扫描 HTML、script、video、window
-- 通过 `window.Android.onM3u8Found()` 通知 Kotlin 层
-
-### 文件结构
+## URL Scheme
 
 ```
-ui/browser/
-├── BrowserScreen.kt              # 浏览器主页面
-├── BrowserViewModel.kt           # 状态管理
-├── SnifferBridge.kt              # JS Bridge
-├── config/
-│   └── SiteConfigs.kt            # 网站配置
-└── model/
-    ├── BrowserModels.kt          # 嗅探数据模型
-    └── Tab.kt                    # 标签页模型
-
-assets/
-└── sniffer.js                    # 嗅探脚本
+catcatch://add?url={M3U8_URL}&title={TITLE}&headers={JSON}
 ```
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `url` | Yes | M3U8 playlist URL |
+| `title` | No | Video title (auto-fills filename) |
+| `headers` | No | JSON headers, e.g. `{"origin":"https://example.com"}` |
+
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for technical documentation and development guide.
+
+## License
+
+[MIT License](LICENSE)
