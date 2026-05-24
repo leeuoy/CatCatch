@@ -25,5 +25,6 @@ data class TaskEntity(
     val duration: Double = 0.0,
     val resolution: String = "",
     val fileSize: Long = 0,
-    val savedPath: String = ""  // 文件实际保存路径
+    val savedPath: String = "",  // 文件实际保存路径
+    val saveMode: Int = 0  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
 )

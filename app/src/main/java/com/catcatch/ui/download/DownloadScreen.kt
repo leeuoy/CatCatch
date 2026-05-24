@@ -240,6 +240,7 @@ private fun CompletedTaskDialog(
     val displayPath = when {
         task.savedPath.startsWith("content://") -> task.savedPath
         task.savedPath.isNotEmpty() -> task.savedPath
+        task.saveMode == 1 -> task.outputDir  // SAF 模式：显示 tree URI
         else -> "${task.outputDir}/${task.displayName}"
     }
 
@@ -404,73 +405,65 @@ private fun openFileDirectory(context: android.content.Context, task: DownloadTa
 }
 
 /**
- * 解析文件 URI，按优先级尝试多种路径回退策略
+ * 解析文件 URI，根据 saveMode 直接路由
  *
- * 路径来源优先级：
- * 1. savedPath（SAF content:// URI 或物理绝对路径）
- * 2. outputDir + displayName（非 SAF 直接下载场景）
- * 3. 内部缓存目录（SAF 中转文件可能残留）
+ * SAF 模式（saveMode=1）：savedPath 是 content:// URI，回退搜索 SAF 树
+ * DIRECT 模式（saveMode=0）：拼物理路径，回退 savedPath 绝对路径
  */
 private fun resolveFileUri(context: android.content.Context, task: DownloadTask): android.net.Uri? {
     val savedPath = task.savedPath
-    val displayName = task.displayName
     val outputDir = task.outputDir
-    android.util.Log.d(TAG, "resolveFileUri: savedPath=$savedPath, outputDir=$outputDir, displayName=$displayName")
+    android.util.Log.d(TAG, "resolveFileUri: saveMode=${task.saveMode}, savedPath=$savedPath, outputDir=$outputDir")
 
-    // 1. SAF content:// URI（新版本 savedPath 存储完整 URI）
-    if (savedPath.startsWith("content://")) {
-        val uri = android.net.Uri.parse(savedPath)
-        android.util.Log.d(TAG, "SAF content URI: $uri")
-        return uri
-    }
-
-    // 2. savedPath 为物理绝对路径
-    if (savedPath.startsWith("/")) {
-        val file = File(savedPath)
-        android.util.Log.d(TAG, "savedPath 绝对路径: ${file.absolutePath}, exists=${file.exists()}")
-        if (file.exists()) {
-            return fileToUri(context, file, "savedPath")
+    if (task.saveMode == 1) {
+        // SAF 模式
+        // 1. savedPath 是完整的 content URI（正常路径）
+        if (savedPath.startsWith("content://")) {
+            val uri = android.net.Uri.parse(savedPath)
+            android.util.Log.d(TAG, "SAF content URI: $uri")
+            return uri
+        }
+        // 2. 回退：在 SAF 树中按文件名搜索（savedPath 过期或异常）
+        val safResult = searchFileInSafTree(context, outputDir, task.outputName)
+        if (safResult != null) {
+            android.util.Log.i(TAG, "SAF 搜索回退找到: $safResult")
+            return safResult
+        }
+        // 3. 缓存目录回退（SAF 中转文件可能残留）
+        val cacheDirs = listOfNotNull(
+            context.getExternalFilesDir("transcode"),
+            File(context.cacheDir, "downloads")
+        )
+        for (cacheDir in cacheDirs) {
+            for (ext in listOf(".mp4", ".ts")) {
+                val cachedFile = File(cacheDir, "${task.outputName}$ext")
+                if (cachedFile.exists()) {
+                    android.util.Log.d(TAG, "缓存目录回退: ${cachedFile.absolutePath}")
+                    return fileToUri(context, cachedFile, "cache")
+                }
+            }
+        }
+    } else {
+        // DIRECT 模式
+        // 1. 直接拼物理路径（尝试 mp4 和 ts）
+        for (ext in listOf(".mp4", ".ts")) {
+            val file = File(outputDir, "${task.outputName}$ext")
+            if (file.exists()) {
+                android.util.Log.d(TAG, "物理路径: ${file.absolutePath}")
+                return fileToUri(context, file, "outputDir")
+            }
+        }
+        // 2. savedPath 绝对路径回退
+        if (savedPath.startsWith("/")) {
+            val file = File(savedPath)
+            if (file.exists()) {
+                android.util.Log.d(TAG, "savedPath 回退: ${file.absolutePath}")
+                return fileToUri(context, file, "savedPath")
+            }
         }
     }
 
-    // 3. outputDir + displayName（非 SAF 直接下载，savedPath 为空或异常时回退）
-    val outputFile = File(outputDir, displayName)
-    android.util.Log.d(TAG, "outputDir+displayName: ${outputFile.absolutePath}, exists=${outputFile.exists()}")
-    if (outputFile.exists()) {
-        return fileToUri(context, outputFile, "outputDir+displayName")
-    }
-
-    // 3b. /mnt/media_rw 回退（部分设备 SD 卡的 FUSE 底层路径）
-    val mntPath = outputDir.replace("/storage/", "/mnt/media_rw/")
-    if (mntPath != outputDir) {
-        val mntFile = File(mntPath, displayName)
-        android.util.Log.d(TAG, "mnt/media_rw: ${mntFile.absolutePath}, exists=${mntFile.exists()}")
-        if (mntFile.exists()) {
-            return fileToUri(context, mntFile, "mnt/media_rw")
-        }
-    }
-
-    // 4. 从 SAF 树目录按文件名搜索（兼容旧任务 savedPath 仅文件名的情况）
-    val safResult = searchFileInSafTree(context, outputDir, displayName)
-    if (safResult != null) {
-        android.util.Log.i(TAG, "SAF 搜索找到: $safResult")
-        return safResult
-    }
-
-    // 5. 内部缓存目录（SAF 模式下载时的中转目录，可能未被清理）
-    val cacheDirs = listOfNotNull(
-        context.getExternalFilesDir("transcode"),
-        File(context.cacheDir, "downloads")
-    )
-    for (cacheDir in cacheDirs) {
-        val cachedFile = File(cacheDir, displayName)
-        android.util.Log.d(TAG, "缓存目录: ${cachedFile.absolutePath}, exists=${cachedFile.exists()}")
-        if (cachedFile.exists()) {
-            return fileToUri(context, cachedFile, "cache")
-        }
-    }
-
-    android.util.Log.w(TAG, "文件不存在: savedPath=$savedPath, outputDir=$outputDir, displayName=$displayName")
+    android.util.Log.w(TAG, "文件不存在: saveMode=${task.saveMode}, savedPath=$savedPath, outputDir=$outputDir, outputName=${task.outputName}")
     android.widget.Toast.makeText(context, "文件不存在", android.widget.Toast.LENGTH_SHORT).show()
     return null
 }

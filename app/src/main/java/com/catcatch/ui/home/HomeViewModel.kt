@@ -5,7 +5,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.catcatch.CatCatchApp
-import com.catcatch.data.local.AppPreferences
 import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.domain.model.DownloadTask
@@ -62,9 +61,6 @@ class HomeViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
-    // 当前下载目录，从 DataStore 同步
-    private var currentDownloadDir = AppPreferences.DEFAULT_DOWNLOAD_DIR
-
     // 输入状态 — 仅主页输入框使用，支持进程恢复
     private val _inputState = MutableStateFlow(
         InputState(
@@ -76,12 +72,6 @@ class HomeViewModel @Inject constructor(
     val inputState: StateFlow<InputState> = _inputState.asStateFlow()
 
     init {
-        // 收集下载目录设置
-        viewModelScope.launch {
-            settingsRepository.downloadDir.collect { dir ->
-                currentDownloadDir = dir
-            }
-        }
         // 处理待处理的 Deep Link 数据
         viewModelScope.launch {
             val app = context.applicationContext as CatCatchApp
@@ -193,14 +183,16 @@ class HomeViewModel @Inject constructor(
                 val baseFileName = state.fileName.trim().ifEmpty {
                     generateFileName(url)
                 }
-                val fileName = getUniqueFileName(baseFileName, getDownloadDir())
+                val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
+                val fileName = getUniqueFileName(baseFileName, effectiveOutputDir)
                 val headers = parseHeaders(state.headers)
 
                 val taskId = repository.addTask(
                     url = url,
                     outputName = fileName,
-                    outputDir = getDownloadDir(),
-                    headers = headers
+                    outputDir = effectiveOutputDir,
+                    headers = headers,
+                    saveMode = saveMode
                 )
 
                 DownloadService.start(context, taskId)
@@ -270,7 +262,8 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun generateFileName(url: String): String {
-        val path = url.substringBefore("?").substringAfterLast("/")
+        val decoded = try { java.net.URLDecoder.decode(url.substringBefore("?"), "UTF-8") } catch (_: Exception) { url.substringBefore("?") }
+        val path = decoded.substringAfterLast("/")
         val name = path.substringBeforeLast(".").substringAfterLast("/")
         return name.takeIf { it.isNotEmpty() } ?: "video_${System.currentTimeMillis()}"
     }
@@ -306,7 +299,20 @@ class HomeViewModel @Inject constructor(
             }
     }
 
-    private fun getDownloadDir(): String = currentDownloadDir
+    /**
+     * 从 DataStore 实时读取保存模式和目录，避免异步 collect 竞态
+     * DataStore 有内存缓存，first() 几乎零开销
+     */
+    private suspend fun getSaveModeAndDir(): Pair<Int, String> {
+        val useDirPicker = settingsRepository.useDirPicker.first()
+        val downloadDirUri = settingsRepository.downloadDirUri.first()
+        val downloadDir = settingsRepository.downloadDir.first()
+        return if (useDirPicker && downloadDirUri != null) {
+            1 to downloadDirUri
+        } else {
+            0 to downloadDir
+        }
+    }
 
     /**
      * 静默添加任务（跳过表单确认）
@@ -324,13 +330,15 @@ class HomeViewModel @Inject constructor(
                 }
 
                 val baseFileName = title.trim().ifEmpty { generateFileName(url) }
-                val fileName = getUniqueFileName(baseFileName, getDownloadDir())
+                val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
+                val fileName = getUniqueFileName(baseFileName, effectiveOutputDir)
 
                 val taskId = repository.addTask(
                     url = url,
                     outputName = fileName,
-                    outputDir = getDownloadDir(),
-                    headers = headers
+                    outputDir = effectiveOutputDir,
+                    headers = headers,
+                    saveMode = saveMode
                 )
 
                 DownloadService.start(context, taskId)

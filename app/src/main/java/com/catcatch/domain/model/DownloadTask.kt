@@ -24,7 +24,8 @@ data class DownloadTask(
     val outputPath: String = "",
     val duration: Double = 0.0,
     val resolution: String = "",
-    val savedPath: String = ""  // 文件实际保存路径
+    val savedPath: String = "",  // 文件实际保存路径
+    val saveMode: Int = 0  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
 ) {
     /**
      * 显示的文件名（带后缀）
@@ -34,8 +35,15 @@ data class DownloadTask(
         get() {
             // 如果有 savedPath，从路径中提取文件名（包含后缀）
             if (savedPath.isNotEmpty()) {
-                val fileName = savedPath.substringAfterLast("/")
-                if (fileName.isNotEmpty()) return fileName
+                val rawFileName = savedPath.substringAfterLast("/")
+                if (rawFileName.isNotEmpty()) {
+                    // SAF 模式下 content URI 的文件名可能是 URL 编码的，需要解码
+                    return if (saveMode == 1) {
+                        try { java.net.URLDecoder.decode(rawFileName, "UTF-8") } catch (_: Exception) { rawFileName }
+                    } else {
+                        rawFileName
+                    }
+                }
             }
 
             // 根据状态判断后缀

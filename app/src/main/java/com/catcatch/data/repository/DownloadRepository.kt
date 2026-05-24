@@ -42,7 +42,8 @@ class DownloadRepository(
         url: String,
         outputName: String,
         outputDir: String,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        saveMode: Int = 0
     ): Long {
         val headersJson = encodeHeaders(headers)
         val entity = TaskEntity(
@@ -50,7 +51,8 @@ class DownloadRepository(
             outputName = outputName,
             outputDir = outputDir,
             headers = headersJson,
-            status = TaskStatus.PENDING
+            status = TaskStatus.PENDING,
+            saveMode = saveMode
         )
         return taskDao.insert(entity)
     }
@@ -199,7 +201,8 @@ class DownloadRepository(
             duration = duration,
             resolution = resolution,
             fileSize = fileSize,
-            savedPath = savedPath
+            savedPath = savedPath,
+            saveMode = saveMode
         )
     }
 

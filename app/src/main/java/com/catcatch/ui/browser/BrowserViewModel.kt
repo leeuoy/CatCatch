@@ -23,6 +23,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -138,7 +139,6 @@ class BrowserViewModel @Inject constructor(
     val bookmarks: StateFlow<List<BookmarkEntity>> = _bookmarks.asStateFlow()
 
     private val m3u8Parser = M3U8Parser(okHttpClient)
-    private var currentDownloadDir = AppPreferences.DEFAULT_DOWNLOAD_DIR
     private var minVideoDuration = AppPreferences.DEFAULT_MIN_VIDEO_DURATION
     private val capturedUrls = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
     // 防止 shouldInterceptRequest 高频调用导致主线程过载
@@ -196,12 +196,6 @@ class BrowserViewModel @Inject constructor(
                         bookmarkDao.updateFavicon(bm.id, newUrl)
                     }
                 }
-            }
-        }
-        // 加载下载目录配置
-        viewModelScope.launch {
-            settingsRepository.downloadDir.collect { dir ->
-                currentDownloadDir = dir
             }
         }
         // 加载 SSL 严格模式配置
@@ -825,7 +819,8 @@ class BrowserViewModel @Inject constructor(
     fun addTask(link: SniffedLink) {
         viewModelScope.launch {
             try {
-                val fileName = getUniqueFileName(link.fileName.ifEmpty { generateFileName(link.url) }, currentDownloadDir)
+                val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
+                val fileName = getUniqueFileName(link.fileName.ifEmpty { generateFileName(link.url) }, effectiveOutputDir)
                 // 补充 Cookie：嗅探时可能未携带，添加任务时从 CookieManager 实时提取
                 val enrichedHeaders = link.headers.toMutableMap().apply {
                     if (!containsKey("cookie")) {
@@ -837,8 +832,9 @@ class BrowserViewModel @Inject constructor(
                 val taskId = repository.addTask(
                     url = link.selectedUrl,
                     outputName = fileName,
-                    outputDir = currentDownloadDir,
-                    headers = enrichedHeaders
+                    outputDir = effectiveOutputDir,
+                    headers = enrichedHeaders,
+                    saveMode = saveMode
                 )
 
                 DownloadService.start(context, taskId)
@@ -861,14 +857,16 @@ class BrowserViewModel @Inject constructor(
         } else {
             viewModelScope.launch {
                 try {
-                    val fileName = getUniqueFileName(generateFileName(url), currentDownloadDir)
+                    val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
+                    val fileName = getUniqueFileName(generateFileName(url), effectiveOutputDir)
                     val headers = extractHeadersFromUrl(url)
 
                     val taskId = repository.addTask(
                         url = url,
                         outputName = fileName,
-                        outputDir = currentDownloadDir,
-                        headers = headers
+                        outputDir = effectiveOutputDir,
+                        headers = headers,
+                        saveMode = saveMode
                     )
 
                     DownloadService.start(context, taskId)
@@ -1060,12 +1058,13 @@ class BrowserViewModel @Inject constructor(
         if (links.isEmpty()) return
 
         viewModelScope.launch {
+            val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
             var addedCount = 0
             for (link in links) {
                 try {
                     val fileName = getUniqueFileName(
                         link.fileName.ifEmpty { generateFileName(link.url) },
-                        currentDownloadDir
+                        effectiveOutputDir
                     )
                     val enrichedHeaders = link.headers.toMutableMap().apply {
                         if (!containsKey("cookie")) {
@@ -1076,8 +1075,9 @@ class BrowserViewModel @Inject constructor(
                     val taskId = repository.addTask(
                         url = link.selectedUrl,
                         outputName = fileName,
-                        outputDir = currentDownloadDir,
-                        headers = enrichedHeaders
+                        outputDir = effectiveOutputDir,
+                        headers = enrichedHeaders,
+                        saveMode = saveMode
                     )
                     DownloadService.start(context, taskId)
                     addedCount++
@@ -1187,14 +1187,31 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 从 DataStore 实时读取保存模式和目录，避免异步 collect 竞态
+     * DataStore 有内存缓存，first() 几乎零开销
+     */
+    private suspend fun getSaveModeAndDir(): Pair<Int, String> {
+        val useDirPicker = settingsRepository.useDirPicker.first()
+        val downloadDirUri = settingsRepository.downloadDirUri.first()
+        val downloadDir = settingsRepository.downloadDir.first()
+        return if (useDirPicker && downloadDirUri != null) {
+            1 to downloadDirUri
+        } else {
+            0 to downloadDir
+        }
+    }
+
     private fun generateFileName(url: String, index: Int = 0): String {
         val pageTitle = _state.value.pageTitle
+        // URL 路径解码，避免中文等字符显示为百分号编码
+        val decodedUrl = try { java.net.URLDecoder.decode(url, "UTF-8") } catch (_: Exception) { url }
         val baseName = if (pageTitle.isNotBlank()) {
             pageTitle.replace(Regex("[<>:\"/\\\\|?*]"), "_")
                 .replace(Regex("\\s+"), "_")
                 .take(50)
         } else {
-            val path = url.substringBefore("?").substringAfterLast("/")
+            val path = decodedUrl.substringBefore("?").substringAfterLast("/")
             // 直链媒体文件（MP4/WebM/FLV/MPD）保留扩展名，M3U8 无需保留
             val isDirectMedia = listOf(".mp4", ".webm", ".flv", ".mpd").any { path.endsWith(it, ignoreCase = true) }
             var name = if (isDirectMedia) {
@@ -1204,7 +1221,7 @@ class BrowserViewModel @Inject constructor(
             }.substringAfterLast("/")
 
             if (name.isEmpty() || name in listOf("index", "playlist", "master", "video", "stream")) {
-                val pathSegments = url.substringBefore("?").substringAfter("://").split("/")
+                val pathSegments = decodedUrl.substringBefore("?").substringAfter("://").split("/")
                 for (segment in pathSegments.reversed()) {
                     val cleanSegment = segment.substringBeforeLast(".").substringBefore("?")
                     if (cleanSegment.isNotEmpty() && cleanSegment !in listOf("index", "playlist", "master", "video", "stream", "hls", "m3u8")) {

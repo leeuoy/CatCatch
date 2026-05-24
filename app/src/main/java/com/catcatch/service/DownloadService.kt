@@ -214,9 +214,9 @@ class DownloadService : Service() {
 
             repository.updateTaskStatus(taskId, TaskStatus.DOWNLOADING, total = segments.size, duration = m3u8Data.totalDuration)
 
-            // 获取 SAF URI 和下载目录
-            val safUriString = settingsRepository.downloadDirUri.first()
-            val useSaf = settingsRepository.useDirPicker.first() && safUriString != null
+            // 从任务获取 SAF 模式（创建时确定）
+            val useSaf = task.saveMode == 1
+            val safUriString = if (useSaf) task.outputDir else null
 
             val downloadDir = if (useSaf) {
                 val transcodeDir = getExternalFilesDir("transcode")
@@ -462,8 +462,8 @@ class DownloadService : Service() {
      */
     private suspend fun downloadDirectFile(taskId: Long, task: com.catcatch.domain.model.DownloadTask) {
         val taskTag = "DownloadService"
-        val safUriString = settingsRepository.downloadDirUri.first()
-        val useSaf = settingsRepository.useDirPicker.first() && safUriString != null
+        val useSaf = task.saveMode == 1
+        val safUriString = if (useSaf) task.outputDir else null
 
         val outputFile = if (useSaf) {
             val transcodeDir = getExternalFilesDir("transcode")
