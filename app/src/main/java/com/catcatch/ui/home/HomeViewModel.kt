@@ -8,7 +8,6 @@ import com.catcatch.CatCatchApp
 import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.domain.model.DownloadTask
-import com.catcatch.domain.model.TaskStatus
 import com.catcatch.service.DownloadService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
