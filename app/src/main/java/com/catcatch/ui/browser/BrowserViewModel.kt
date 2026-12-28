@@ -140,6 +140,8 @@ class BrowserViewModel @Inject constructor(
 
     private val m3u8Parser = M3U8Parser(okHttpClient)
     private var minVideoDuration = AppPreferences.DEFAULT_MIN_VIDEO_DURATION
+    // 是否按页面标题命名下载文件（由设置页开关控制，默认开启）
+    private var nameByPageTitle = AppPreferences.DEFAULT_NAME_BY_PAGE_TITLE
     private val capturedUrls = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
     // 防止 shouldInterceptRequest 高频调用导致主线程过载
     private val sniffThrottle = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -208,6 +210,12 @@ class BrowserViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.minVideoDuration.collect { duration ->
                 minVideoDuration = duration
+            }
+        }
+        // 加载"按页面标题命名"配置，控制文件名生成策略
+        viewModelScope.launch {
+            settingsRepository.nameByPageTitle.collect { enabled ->
+                nameByPageTitle = enabled
             }
         }
         // 恢复标签页
@@ -1206,7 +1214,8 @@ class BrowserViewModel @Inject constructor(
         val pageTitle = _state.value.pageTitle
         // URL 路径解码，避免中文等字符显示为百分号编码
         val decodedUrl = try { java.net.URLDecoder.decode(url, "UTF-8") } catch (_: Exception) { url }
-        val baseName = if (pageTitle.isNotBlank()) {
+        // 根据设置开关决定命名来源：勾选时优先用页面标题，否则回退到 URL 中的文件名
+        val baseName = if (nameByPageTitle && pageTitle.isNotBlank()) {
             pageTitle.replace(Regex("[<>:\"/\\\\|?*]"), "_")
                 .replace(Regex("\\s+"), "_")
                 .take(50)

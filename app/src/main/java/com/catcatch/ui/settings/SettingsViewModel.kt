@@ -36,6 +36,10 @@ data class SettingsState(
     val minVideoDuration: Int = AppPreferences.DEFAULT_MIN_VIDEO_DURATION,
     val adBlockEnabled: Boolean = AppPreferences.DEFAULT_AD_BLOCK_ENABLED,
     val sniffTimeout: Int = AppPreferences.DEFAULT_SNIFF_TIMEOUT,
+    // 是否按页面标题命名下载文件（勾选后使用页面标题，否则使用 m3u8 文件名）
+    val nameByPageTitle: Boolean = AppPreferences.DEFAULT_NAME_BY_PAGE_TITLE,
+    // 转码时裁掉视频开头的秒数（0 表示不裁剪）
+    val trimStartSeconds: Int = AppPreferences.DEFAULT_TRIM_START_SECONDS,
     val cacheSize: Long = 0,
     val browserCacheSize: Long = 0,
     val downloadCacheSize: Long = 0,
@@ -91,9 +95,11 @@ class SettingsViewModel @Inject constructor(
             }.combine(
                 combine(
                     settingsRepository.adBlockEnabled,
-                    settingsRepository.sniffTimeout
-                ) { adBlock, timeout ->
-                    arrayOf(adBlock, timeout)
+                    settingsRepository.sniffTimeout,
+                    settingsRepository.nameByPageTitle,
+                    settingsRepository.trimStartSeconds
+                ) { adBlock, timeout, nameByTitle, trimSeconds ->
+                    arrayOf(adBlock, timeout, nameByTitle, trimSeconds)
                 }
             ) { firstTwo, third ->
                 SettingsState(
@@ -108,7 +114,9 @@ class SettingsViewModel @Inject constructor(
                     sslStrictMode = firstTwo[8] as Boolean,
                     minVideoDuration = firstTwo[9] as Int,
                     adBlockEnabled = third[0] as Boolean,
-                    sniffTimeout = third[1] as Int
+                    sniffTimeout = third[1] as Int,
+                    nameByPageTitle = third[2] as Boolean,
+                    trimStartSeconds = third[3] as Int
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -123,7 +131,9 @@ class SettingsViewModel @Inject constructor(
                     sslStrictMode = newState.sslStrictMode,
                     minVideoDuration = newState.minVideoDuration,
                     adBlockEnabled = newState.adBlockEnabled,
-                    sniffTimeout = newState.sniffTimeout
+                    sniffTimeout = newState.sniffTimeout,
+                    nameByPageTitle = newState.nameByPageTitle,
+                    trimStartSeconds = newState.trimStartSeconds
                 ) }
             }
         }
@@ -189,6 +199,22 @@ class SettingsViewModel @Inject constructor(
 
     fun updateSniffTimeout(value: Int) {
         viewModelScope.launch { settingsRepository.setSniffTimeout(value.coerceIn(5, 120)) }
+    }
+
+    /**
+     * 更新"按页面标题命名"开关
+     * 开启时下载文件使用页面标题命名，关闭时回退到 m3u8 文件名
+     */
+    fun updateNameByPageTitle(value: Boolean) {
+        viewModelScope.launch { settingsRepository.setNameByPageTitle(value) }
+    }
+
+    /**
+     * 更新视频裁剪起点秒数
+     * 转码时跳过视频开头该时长，0 表示不裁剪；限制在 0-86400 秒（24 小时）范围内
+     */
+    fun updateTrimStartSeconds(value: Int) {
+        viewModelScope.launch { settingsRepository.setTrimStartSeconds(value.coerceIn(0, 86400)) }
     }
 
     fun loadCacheSize() {

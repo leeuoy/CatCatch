@@ -18,6 +18,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleanHands
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -95,6 +96,7 @@ fun SettingsScreen(
     var showTranscodeModeDialog by remember { mutableStateOf(false) }
     var showMinDurationDialog by remember { mutableStateOf(false) }
     var showSniffTimeoutDialog by remember { mutableStateOf(false) }
+    var showTrimStartDialog by remember { mutableStateOf(false) }
     var showUrlSchemeDialog by remember { mutableStateOf(false) }
     var showSniffModeSettings by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
@@ -167,6 +169,21 @@ fun SettingsScreen(
                         title = "转码模式",
                         subtitle = transcodeModeLabel(state.transcodeMode),
                         onClick = { showTranscodeModeDialog = true }
+                    )
+                    // 按页面标题命名开关：勾选后下载文件使用页面标题，而非 m3u8 文件名
+                    SwitchSettingsItem(
+                        icon = Icons.Default.Language,
+                        title = "按页面标题命名",
+                        subtitle = if (state.nameByPageTitle) "使用网页标题作为文件名（更易识别）" else "使用 m3u8 链接中的文件名",
+                        checked = state.nameByPageTitle,
+                        onCheckedChange = { viewModel.updateNameByPageTitle(it) }
+                    )
+                    // 视频裁剪起点：转码时裁掉视频开头的指定时长
+                    SettingsItem(
+                        icon = Icons.Default.ContentCut,
+                        title = "视频裁剪起点",
+                        subtitle = if (state.trimStartSeconds > 0) "转码时裁掉开头 ${state.trimStartSeconds} 秒" else "不裁剪，保留完整视频",
+                        onClick = { showTrimStartDialog = true }
                     )
                 }
             }
@@ -603,6 +620,43 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showMinDurationDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 视频裁剪起点对话框
+    if (showTrimStartDialog) {
+        var inputText by remember { mutableStateOf(state.trimStartSeconds.toString()) }
+        AlertDialog(
+            onDismissRequest = { showTrimStartDialog = false },
+            title = { Text("视频裁剪起点") },
+            text = {
+                Column {
+                    Text(
+                        "下载并转码时裁掉视频开头的指定秒数，保留之后的内容。设为 0 则不裁剪。\n例如填 30 表示去掉前 30 秒。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it.filter { c -> c.isDigit() } },
+                        label = { Text("裁掉开头（秒）") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val value = inputText.toIntOrNull() ?: AppPreferences.DEFAULT_TRIM_START_SECONDS
+                    viewModel.updateTrimStartSeconds(value)
+                    showTrimStartDialog = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTrimStartDialog = false }) { Text("取消") }
             }
         )
     }

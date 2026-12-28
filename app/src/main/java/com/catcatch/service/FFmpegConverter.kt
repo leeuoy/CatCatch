@@ -123,32 +123,37 @@ class FFmpegConverter {
     /**
      * 将 TS 文件转换为 MP4
      * @param transcodeMode 转码模式: 0=自动, 1=FFmpeg-kit, 2=系统原生
+     * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪，保留完整视频）
      */
     suspend fun convertTsToMp4(
         inputTsFile: File,
         outputMp4File: File,
         externalFilesDir: File? = null,
-        transcodeMode: Int = 0
+        transcodeMode: Int = 0,
+        trimStartSeconds: Int = 0
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (!inputTsFile.exists()) throw Exception("输入文件不存在")
             if (inputTsFile.length() < MIN_VALID_TS_SIZE) throw Exception("输入文件过小")
 
-            Log.i(TAG, "开始转码: ${inputTsFile.name} (${inputTsFile.length()} bytes), 模式=$transcodeMode")
+            // 裁剪秒数做安全兜底，避免传入负数导致 ffmpeg 参数异常
+            val safeTrimSeconds = trimStartSeconds.coerceAtLeast(0)
+
+            Log.i(TAG, "开始转码: ${inputTsFile.name} (${inputTsFile.length()} bytes), 模式=$transcodeMode, 裁剪开头=${safeTrimSeconds}s")
             if (outputMp4File.exists()) outputMp4File.delete()
 
             val startTime = System.currentTimeMillis()
 
             when (transcodeMode) {
                 1 -> {
-                    convertWithFFmpegKit(inputTsFile, outputMp4File)
+                    convertWithFFmpegKit(inputTsFile, outputMp4File, safeTrimSeconds)
                 }
                 2 -> {
-                    convertWithMediaExtractorPipeline(inputTsFile, outputMp4File, externalFilesDir)
+                    convertWithMediaExtractorPipeline(inputTsFile, outputMp4File, externalFilesDir, safeTrimSeconds)
                 }
                 else -> {
                     // 自动: 系统原生优先，降级至 FFmpeg-kit
-                    convertWithAutoFallback(inputTsFile, outputMp4File, externalFilesDir)
+                    convertWithAutoFallback(inputTsFile, outputMp4File, externalFilesDir, safeTrimSeconds)
                 }
             }
 
@@ -159,16 +164,18 @@ class FFmpegConverter {
 
     /**
      * 自动模式: 系统原生 → FFmpeg-kit
+     * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪）
      */
     private suspend fun convertWithAutoFallback(
         inputTsFile: File,
         outputMp4File: File,
-        externalFilesDir: File?
+        externalFilesDir: File?,
+        trimStartSeconds: Int = 0
     ) {
         // 方案 1: 系统原生（MediaExtractor + 手写 muxer）
         val nativeStart = System.currentTimeMillis()
         val nativeResult = runCatching {
-            convertWithMediaExtractorPipeline(inputTsFile, outputMp4File, externalFilesDir)
+            convertWithMediaExtractorPipeline(inputTsFile, outputMp4File, externalFilesDir, trimStartSeconds)
         }
         if (nativeResult.isSuccess) {
             val nativeElapsed = System.currentTimeMillis() - nativeStart
@@ -180,16 +187,19 @@ class FFmpegConverter {
         if (outputMp4File.exists()) outputMp4File.delete()
 
         // 方案 2: FFmpeg-kit
-        convertWithFFmpegKit(inputTsFile, outputMp4File)
+        convertWithFFmpegKit(inputTsFile, outputMp4File, trimStartSeconds)
     }
 
     /**
      * FFmpeg-kit 转码: -c copy 直接复制流，速度快兼容性好
+     * @param trimStartSeconds 裁掉视频开头的秒数，>0 时通过 -ss 参数跳过开头内容
      */
-    private fun convertWithFFmpegKit(inputTsFile: File, outputMp4File: File) {
-        Log.i(TAG, "使用 FFmpeg-kit 转码...")
+    private fun convertWithFFmpegKit(inputTsFile: File, outputMp4File: File, trimStartSeconds: Int = 0) {
+        Log.i(TAG, "使用 FFmpeg-kit 转码... 裁剪开头=${trimStartSeconds}s")
         val startTime = System.currentTimeMillis()
-        val cmd = "-y -i \"${inputTsFile.absolutePath}\" -c copy -movflags +faststart \"${outputMp4File.absolutePath}\""
+        // -ss 放在输入文件之前属于输入侧定位（快速 seek，不重新编码），配合 -c copy 可实现无损裁剪
+        val trimArg = if (trimStartSeconds > 0) "-ss $trimStartSeconds " else ""
+        val cmd = "-y ${trimArg}-i \"${inputTsFile.absolutePath}\" -c copy -movflags +faststart \"${outputMp4File.absolutePath}\""
         val session = FFmpegKit.execute(cmd)
         val elapsed = System.currentTimeMillis() - startTime
 
@@ -207,18 +217,20 @@ class FFmpegConverter {
 
     /**
      * 系统原生转码管线: MediaExtractor → 外部目录重试 → 手写 muxer（支持 PTS 重写）
+     * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪）
      */
     private fun convertWithMediaExtractorPipeline(
         inputTsFile: File,
         outputMp4File: File,
-        externalFilesDir: File?
+        externalFilesDir: File?,
+        trimStartSeconds: Int = 0
     ) {
         // 方案 1: MediaExtractor
         val extractor = createInitializedExtractor(inputTsFile)
         if (extractor != null) {
             try {
                 val t = System.currentTimeMillis()
-                convertWithExtractor(extractor, inputTsFile, outputMp4File)
+                convertWithExtractor(extractor, inputTsFile, outputMp4File, trimStartSeconds)
                 Log.i(TAG, "MediaExtractor 转码成功: ${outputMp4File.length()} bytes, 耗时=${System.currentTimeMillis() - t}ms")
                 return
             } catch (e: Exception) {
@@ -240,7 +252,7 @@ class FFmpegConverter {
                 if (altExtractor != null) {
                     try {
                         val t = System.currentTimeMillis()
-                        convertWithExtractor(altExtractor, altFile, outputMp4File)
+                        convertWithExtractor(altExtractor, altFile, outputMp4File, trimStartSeconds)
                         Log.i(TAG, "外部目录 MediaExtractor 转码成功: ${outputMp4File.length()} bytes, 耗时=${System.currentTimeMillis() - t}ms")
                         return
                     } catch (e: Exception) {
@@ -260,7 +272,7 @@ class FFmpegConverter {
         // 方案 3: 纯手写 TS→MP4 muxer（支持 PTS 重写）
         Log.i(TAG, "尝试纯手写 TS→MP4 muxer（PTS 重写模式）...")
         val t = System.currentTimeMillis()
-        convertWithManualMuxer(inputTsFile, outputMp4File)
+        convertWithManualMuxer(inputTsFile, outputMp4File, trimStartSeconds)
         Log.i(TAG, "手写 muxer 转码完成: ${outputMp4File.length()} bytes, 耗时=${System.currentTimeMillis() - t}ms")
     }
 
@@ -290,8 +302,19 @@ class FFmpegConverter {
         return null
     }
 
-    private fun convertWithExtractor(extractor: MediaExtractor, inputTsFile: File, outputMp4File: File) {
+    /**
+     * 使用 MediaExtractor + MediaMuxer 转码
+     * @param trimStartSeconds 裁掉视频开头的秒数，>0 时定位到该时间点并重写时间线从 0 开始
+     */
+    private fun convertWithExtractor(
+        extractor: MediaExtractor,
+        inputTsFile: File,
+        outputMp4File: File,
+        trimStartSeconds: Int = 0
+    ) {
         var muxer: MediaMuxer? = null
+        // 裁剪起点（微秒），用于定位与时间戳平移
+        val trimStartUs = trimStartSeconds.toLong() * 1_000_000L
         try {
             val trackCount = extractor.trackCount
             if (trackCount == 0) throw Exception("未找到媒体轨道")
@@ -340,12 +363,24 @@ class FFmpegConverter {
 
             for (ti in 0 until trackCount) {
                 extractor.selectTrack(ti)
-                extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                // 有裁剪需求时定位到最近的同步帧（保证解码起点可播放），否则从头开始
+                if (trimStartUs > 0) {
+                    extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                } else {
+                    extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                }
                 while (true) {
                     val sz = extractor.readSampleData(buf, 0)
                     if (sz < 0) break
+                    // 裁剪模式下跳过定位点之前残留的样本（同步帧可能早于裁剪点）
+                    val sampleTimeUs = extractor.sampleTime
+                    if (trimStartUs > 0 && sampleTimeUs >= 0 && sampleTimeUs < trimStartUs) {
+                        extractor.advance()
+                        continue
+                    }
                     info.offset = 0; info.size = sz
-                    info.presentationTimeUs = extractor.sampleTime
+                    // 时间戳整体前移裁剪起点，使输出视频时间线从 0 开始
+                    info.presentationTimeUs = if (trimStartUs > 0) (sampleTimeUs - trimStartUs).coerceAtLeast(0) else sampleTimeUs
                     info.flags = extractor.sampleFlags
                     muxer.writeSampleData(trackMap[ti]!!, buf, info)
                     extractor.advance()
@@ -364,8 +399,9 @@ class FFmpegConverter {
      * 手写 TS→MP4 muxer：直接扫描原始字节找 H.264 NAL，手动构建 MP4 容器
      * 完全不依赖 MediaExtractor / mediaserver
      * 支持从 TS 提取 PTS/DTS 时间戳，重写为连续的 MP4 时间线
+     * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪）
      */
-    private fun convertWithManualMuxer(inputTsFile: File, outputMp4File: File) {
+    private fun convertWithManualMuxer(inputTsFile: File, outputMp4File: File, trimStartSeconds: Int = 0) {
         // 第一遍：扫描原始字节提取 SPS/PPS
         val (sps, pps) = scanRawForSpsPps(inputTsFile)
         if (sps == null || pps == null) {
@@ -380,9 +416,9 @@ class FFmpegConverter {
         // 第二遍：扫描原始字节提取视频切片 NAL 和 PTS 到临时文件
         val tempFile = File.createTempFile("annexb_", ".h264")
         try {
-            val (frames, idrIndices) = extractRawNalWithPts(inputTsFile, tempFile)
+            val (frames, idrIndices) = extractRawNalWithPts(inputTsFile, tempFile, trimStartSeconds)
             if (frames.isEmpty()) throw Exception("手写 muxer: 未能提取视频帧")
-            Log.i(TAG, "手写 muxer: ${frames.size} 帧, ${idrIndices.size} 个 IDR, Annex B: ${tempFile.length()} bytes")
+            Log.i(TAG, "手写 muxer: ${frames.size} 帧, ${idrIndices.size} 个 IDR, Annex B: ${tempFile.length()} bytes, 裁剪开头=${trimStartSeconds}s")
 
             writeMp4(tempFile, frames, idrIndices, sps, pps, outputMp4File, width, height)
         } finally {
@@ -751,11 +787,16 @@ class FFmpegConverter {
 
     /**
      * 两遍扫描提取 H.264 视频切片 NAL 单元并写入 Annex B 文件
-     * 同时从 TS 包中提取 PTS 时间戳
      * 只提取 IDR 帧 (type 5) 和非 IDR 帧 (type 1)，跳过 SPS/PPS/SEI 等
      * 返回 Pair<frames, idrIndices>，idrIndices 记录哪些帧是 IDR（用于构建 stss）
+     * @param trimStartSeconds 裁掉开头的秒数（0 表示不裁剪）。裁剪时会从该时间点之后的首个 IDR 帧开始保留，
+     *                         保证输出视频的第一帧是关键帧，可正常解码播放
      */
-    private fun extractRawNalWithPts(inputFile: File, outputFile: File): Pair<List<FrameInfo>, List<Int>> {
+    private fun extractRawNalWithPts(
+        inputFile: File,
+        outputFile: File,
+        trimStartSeconds: Int = 0
+    ): Pair<List<FrameInfo>, List<Int>> {
         // 第一遍：扫描 TS 包，提取 PES 中的 PTS 和 NAL 位置
         val nalEntries = mutableListOf<NalEntry>()
         val videoPidPtsMap = mutableMapOf<Int, Long>() // PID -> 最近的 PTS
@@ -803,6 +844,27 @@ class FFmpegConverter {
         val videoNals = nalEntries.filter { it.type == 1 || it.type == 5 }
         if (videoNals.isEmpty()) return Pair(emptyList(), emptyList())
 
+        // 计算裁剪起点：从指定秒数之后的第一个 IDR（关键帧）开始保留
+        // 这样输出的 MP4 首帧是关键帧，可正常解码播放
+        val trimStartTicks = trimStartSeconds.toLong() * DEFAULT_TIMESCALE
+        var startIdx = 0
+        if (trimStartTicks > 0) {
+            val idrIdx = videoNals.indexOfFirst { nal ->
+                nal.type == 5 && nal.pts != null && nal.pts >= trimStartTicks
+            }
+            if (idrIdx >= 0) {
+                startIdx = idrIdx
+                Log.i(TAG, "裁剪: 从第 ${startIdx} 个 NAL 开始保留（PTS=${videoNals[startIdx].pts}）")
+            } else {
+                // 未找到符合条件的 IDR（可能 PTS 缺失或裁剪点超出视频时长），退化为不裁剪
+                Log.w(TAG, "裁剪: 未找到满足条件的 IDR 帧，放弃裁剪")
+                startIdx = 0
+            }
+        }
+
+        // 时间戳基准：裁剪时以首帧 PTS 为 0 点，实现时间线归零
+        val basePts = if (startIdx > 0) (videoNals[startIdx].pts ?: 0L) else 0L
+
         // 第二遍：逐个读取视频 NAL 写入文件
         val frames = mutableListOf<FrameInfo>()
         val idrIndices = mutableListOf<Int>()
@@ -810,7 +872,7 @@ class FFmpegConverter {
 
         RandomAccessFile(inputFile, "r").use { raf ->
             outputFile.outputStream().use { output ->
-                for (idx in videoNals.indices) {
+                for (idx in startIdx until videoNals.size) {
                     val nalStart = videoNals[idx].offset
                     // 找下一个 NAL 的起始位置
                     val nextNalOffset = findNextNalOffset(nalEntries, nalStart, inputFile.length())
@@ -823,7 +885,13 @@ class FFmpegConverter {
                         raf.readFully(nalData)
                         output.write(nalData)
 
-                        val pts = videoNals[idx].pts
+                        // 裁剪模式下把 PTS 整体前移，使输出时间线从 0 开始
+                        val rawPts = videoNals[idx].pts
+                        val pts = if (basePts > 0 && rawPts != null) {
+                            (rawPts - basePts).coerceAtLeast(0L)
+                        } else {
+                            rawPts
+                        }
                         frames.add(FrameInfo(startCode.size + nalSize, pts))
                         if (videoNals[idx].type == 5) {
                             idrIndices.add(frames.size) // 1-based index for stss

@@ -418,9 +418,11 @@ class DownloadService : Service() {
 
             // 启动后台转码（不阻塞任务队列）
             val transcodeMode = settingsRepository.transcodeMode.first()
+            // 读取全局裁剪配置：转码时裁掉视频开头的指定秒数（0 表示不裁剪）
+            val trimStartSeconds = settingsRepository.trimStartSeconds.first()
             if (ffmpegConverter.isAvailable(transcodeMode)) {
                 val transcodeJob = serviceScope.launch {
-                    transcodeAndSave(taskId, task.outputName, mergedFile, downloadDir, useSaf, safUriString, transcodeMode, mergedSize, videoInfo, isPartial, segments.size, downloaded)
+                    transcodeAndSave(taskId, task.outputName, mergedFile, downloadDir, useSaf, safUriString, transcodeMode, mergedSize, videoInfo, isPartial, segments.size, downloaded, trimStartSeconds)
                     transcodeJobs.remove(taskId)
                     updateForegroundNotification()
                     stopSelfIfIdle()
@@ -542,6 +544,7 @@ class DownloadService : Service() {
 
     /**
      * 后台转码 + SAF 复制（独立协程，不影响任务队列）
+     * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪）
      */
     private suspend fun transcodeAndSave(
         taskId: Long,
@@ -555,7 +558,8 @@ class DownloadService : Service() {
         videoInfo: FFmpegConverter.VideoInfo = FFmpegConverter.VideoInfo(),
         isPartial: Boolean = false,
         totalSegments: Int = 0,
-        downloadedSegments: Int = 0
+        downloadedSegments: Int = 0,
+        trimStartSeconds: Int = 0
     ) {
         try {
             repository.updateTaskStatus(taskId, TaskStatus.TRANSCODING, message = "转码中...")
@@ -563,7 +567,8 @@ class DownloadService : Service() {
 
             val mp4File = File(downloadDir, "$outputName.mp4")
             val externalDir = getExternalFilesDir("transcode")
-            val convertResult = ffmpegConverter.convertTsToMp4(mergedFile, mp4File, externalDir, transcodeMode)
+            // 传入裁剪秒数，转码时跳过视频开头指定时长
+            val convertResult = ffmpegConverter.convertTsToMp4(mergedFile, mp4File, externalDir, transcodeMode, trimStartSeconds)
 
             if (convertResult.isSuccess) {
                 // 在 SAF 复制前先提取信息（copyAndCleanup 会删除源文件）

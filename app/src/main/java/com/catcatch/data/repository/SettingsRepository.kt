@@ -65,6 +65,20 @@ class SettingsRepository(
         it[AppPreferences.SNIFF_TIMEOUT] ?: AppPreferences.DEFAULT_SNIFF_TIMEOUT
     }
 
+    /**
+     * 是否按页面标题命名下载文件（false 时回退到 M3U8 文件名）
+     */
+    val nameByPageTitle: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.NAME_BY_PAGE_TITLE] ?: AppPreferences.DEFAULT_NAME_BY_PAGE_TITLE
+    }
+
+    /**
+     * 转码后裁掉视频开头的秒数（0 表示不裁剪）
+     */
+    val trimStartSeconds: Flow<Int> = dataStore.data.map {
+        it[AppPreferences.TRIM_START_SECONDS] ?: AppPreferences.DEFAULT_TRIM_START_SECONDS
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -127,5 +141,19 @@ class SettingsRepository(
 
     suspend fun setSniffTimeout(value: Int) {
         dataStore.edit { it[AppPreferences.SNIFF_TIMEOUT] = value }
+    }
+
+    /**
+     * 设置是否按页面标题命名下载文件
+     */
+    suspend fun setNameByPageTitle(value: Boolean) {
+        dataStore.edit { it[AppPreferences.NAME_BY_PAGE_TITLE] = value }
+    }
+
+    /**
+     * 设置转码时裁掉视频开头的秒数（0 表示不裁剪）
+     */
+    suspend fun setTrimStartSeconds(value: Int) {
+        dataStore.edit { it[AppPreferences.TRIM_START_SECONDS] = value }
     }
 }
