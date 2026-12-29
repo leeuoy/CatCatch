@@ -394,6 +394,31 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
+     * 对已完成任务执行区间剪辑：删除指定区间，并把前后剩余内容拼接为一个完整视频
+     * 例如删除 50s-100s，则最终视频 = [0s, 50s) + [100s, 结尾)
+     * @param taskId 目标任务 ID
+     * @param cutStartSeconds 要删除区间的起始秒数（0 表示从视频开头算起）
+     * @param cutEndSeconds 要删除区间的结束秒数（0 表示一直删到视频结尾）
+     */
+    fun cutOutCompletedTask(taskId: Long, cutStartSeconds: Int, cutEndSeconds: Int) {
+        // 必须指定有效的删除区间，否则没有任何内容可删
+        if (cutStartSeconds <= 0 && cutEndSeconds <= 0) {
+            _uiEventState.update { it.copy(error = "请设置要删除的起始或结束时间") }
+            return
+        }
+        // 结束时间必须大于起始时间，否则区间为空
+        if (cutEndSeconds <= cutStartSeconds) {
+            _uiEventState.update { it.copy(error = "结束时间必须大于起始时间") }
+            return
+        }
+        viewModelScope.launch {
+            // 区间剪辑同样交给前台服务执行，保证切到后台也能完成
+            DownloadService.cutOut(context, taskId, cutStartSeconds, cutEndSeconds)
+            _uiEventState.update { it.copy(success = "已开始剪辑，请稍候") }
+        }
+    }
+
+    /**
      * 清除错误消息
      */
     fun clearError() {

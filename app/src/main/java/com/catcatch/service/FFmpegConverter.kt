@@ -210,6 +210,149 @@ class FFmpegConverter {
     }
 
     /**
+     * 剪辑已有视频文件：挖掉指定时间区间，并把剩余的前后两段拼接成一个完整视频
+     * 例如删除 50s-100s，则最终文件 = [0s, 50s) + [100s, 结尾) 的拼接结果
+     * 实现策略：先用 -c copy 无损抽取前段与后段，再用 concat 分离器无损拼接，
+     * 全程不重新编码，速度快且画质无损；只有当剩余片段不足两段时才直接返回单段
+     * @param inputFile 原始视频文件
+     * @param outputFile 剪辑后的输出文件
+     * @param startSeconds 被删除区间的起始秒数（0 表示从视频开头算起）
+     * @param endSeconds 被删除区间的结束秒数（0 表示一直删到视频结尾）
+     * @return 成功返回剪辑后的文件，失败抛出异常
+     */
+    suspend fun cutOutVideoRange(
+        inputFile: File,
+        outputFile: File,
+        startSeconds: Int,
+        endSeconds: Int
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            // 起止都为 0 表示没有指定要删除的区间，属于无效调用
+            val safeStart = startSeconds.coerceAtLeast(0)
+            val safeEnd = endSeconds.coerceAtLeast(0)
+            if (safeStart <= 0 && safeEnd <= 0) throw Exception("未指定要删除的时间区间")
+            // 结束时间必须大于开始时间，否则删除区间为空
+            if (safeEnd > 0 && safeEnd <= safeStart) throw Exception("删除区间的结束时间必须大于开始时间")
+            if (!inputFile.exists() || inputFile.length() <= 0) throw Exception("输入文件不存在或为空")
+            if (!isFFmpegKitAvailable()) throw Exception("FFmpeg-kit 不可用，无法剪辑")
+
+            if (outputFile.exists()) outputFile.delete()
+            Log.i(TAG, "开始区间剪辑: ${inputFile.name}, 删除区间=[${safeStart}s, ${if (safeEnd > 0) "${safeEnd}s" else "结尾"}]")
+
+            // 读取视频总时长，用于校验删除区间是否落在有效范围内
+            // 解析失败时返回 0，此时跳过越界修正，交由 FFmpeg 自身处理
+            val totalDurationSec = extractVideoInfo(inputFile).durationUs / 1_000_000.0
+            // 终点允许越过视频结尾：超过总时长时按「一直删到结尾」处理，
+            // 否则后段抽取会得到空文件，导致整个剪辑流程失败
+            val effectiveEnd = if (safeEnd > 0 && totalDurationSec > 0 && safeEnd > totalDurationSec) {
+                totalDurationSec.toInt()
+            } else {
+                safeEnd
+            }
+            // 修正后区间仍为空说明起点已在视频结尾之后，没有任何内容可删
+            if (effectiveEnd > 0 && effectiveEnd <= safeStart) throw Exception("删除区间超出视频时长范围")
+
+            // 输出扩展名决定是否需要 faststart，沿用输出文件的真实后缀
+            val ext = outputFile.name.substringAfterLast('.', "").lowercase().ifEmpty { "mp4" }
+            // 分段临时目录：所有中间片段都放在这里，结束后统一清理，避免污染下载目录
+            val workDir = File(outputFile.parentFile, "cutout_${System.currentTimeMillis()}").apply {
+                if (!exists()) mkdirs()
+            }
+            try {
+                // 收集需要保留的片段：前段 = 删除区间之前，后段 = 删除区间之后
+                val parts = mutableListOf<File>()
+                if (safeStart > 0) {
+                    // 前段：从 0s 开始保留 safeStart 秒
+                    val headPart = File(workDir, "part_head.$ext")
+                    extractSegment(inputFile, headPart, seekSeconds = 0, durationSeconds = safeStart)
+                    parts.add(headPart)
+                }
+                // 后段是否存在的判断：
+                // 已知总时长且终点已到（或越过）结尾时，后段为空，无需抽取；
+                // 总时长未知（解析失败）时保守抽取后段，由 FFmpeg 自行决定内容
+                val needTail = when {
+                    effectiveEnd <= 0 -> false
+                    totalDurationSec <= 0 -> true
+                    else -> effectiveEnd < totalDurationSec
+                }
+                if (needTail) {
+                    // 后段：从 effectiveEnd 秒开始一直保留到结尾
+                    val tailPart = File(workDir, "part_tail.$ext")
+                    extractSegment(inputFile, tailPart, seekSeconds = effectiveEnd, durationSeconds = 0)
+                    parts.add(tailPart)
+                }
+                when (parts.size) {
+                    // 前后两段都不存在，说明删除区间覆盖了整段视频，剪辑后没有任何内容可保留
+                    0 -> throw Exception("删除区间覆盖全片，没有可保留的内容")
+                    // 只剩一段时无需拼接，直接作为输出（如删除 0-100s 只保留后段）
+                    1 -> parts.first().copyTo(outputFile, overwrite = true)
+                    // 两段都需要保留时执行拼接，得到前后衔接的完整视频
+                    else -> concatSegments(parts, outputFile)
+                }
+            } finally {
+                // 无论成功失败都清理临时片段，防止缓存目录无限增长
+                workDir.deleteRecursively()
+            }
+
+            if (!outputFile.exists() || outputFile.length() < 1024) throw Exception("剪辑输出文件无效")
+            Log.i(TAG, "区间剪辑完成: " + outputFile.length() + " bytes")
+            outputFile
+        }
+    }
+
+    /**
+     * 无损抽取视频片段（供区间剪辑使用）
+     * @param inputFile 源视频文件
+     * @param outputFile 片段输出文件
+     * @param seekSeconds 片段起始秒数（0 表示从文件开头开始）
+     * @param durationSeconds 片段时长（0 表示一直取到文件结尾）
+     */
+    private fun extractSegment(
+        inputFile: File,
+        outputFile: File,
+        seekSeconds: Int,
+        durationSeconds: Int
+    ) {
+        if (outputFile.exists()) outputFile.delete()
+        // 输入侧 -ss 实现快速定位，输出侧 -t 限制时长
+        val seekArg = if (seekSeconds > 0) "-ss $seekSeconds " else ""
+        val durationArg = if (durationSeconds > 0) "-t $durationSeconds " else ""
+        // -avoid_negative_ts make_zero 把时间戳归零，保证后续拼接时首尾时间轴连续
+        val cmd = "-y " + seekArg + "-i \"" + inputFile.absolutePath + "\" " + durationArg +
+            "-c copy -avoid_negative_ts make_zero \"" + outputFile.absolutePath + "\""
+        val session = FFmpegKit.execute(cmd)
+        if (!ReturnCode.isSuccess(session.returnCode)) throw Exception("分段提取失败: " + session.returnCode)
+        if (!outputFile.exists() || outputFile.length() < 1024) throw Exception("分段输出文件无效")
+    }
+
+    /**
+     * 用 concat 分离器把多个片段无损拼接为一个文件
+     * 片段来自同一源文件，编码参数完全一致，因此可以直接 -c copy 拼接而不重新编码
+     * @param parts 按顺序排列的片段文件
+     * @param outputFile 拼接输出文件
+     */
+    private fun concatSegments(parts: List<File>, outputFile: File) {
+        if (outputFile.exists()) outputFile.delete()
+        // 生成 concat 分离器所需的清单文件，每行描述一个待拼接片段
+        val listFile = File(parts.first().parentFile, "concat_list.txt")
+        val listContent = parts.joinToString("\n") { part ->
+            // 路径中的单引号需按 ffmpeg 规则转义，避免清单解析失败
+            "file '" + part.absolutePath.replace("'", "'\\''") + "'"
+        }
+        listFile.writeText(listContent)
+
+        val outputExt = outputFile.name.substringAfterLast('.', "").lowercase()
+        // +faststart 仅对 mp4/mov 系封装有效，其他容器必须省略
+        val fastStartArg = if (outputExt == "mp4" || outputExt == "mov" || outputExt == "m4v") "-movflags +faststart " else ""
+        // -safe 0 允许清单中使用绝对路径（Android 应用私有目录默认被判定为不安全路径）
+        val cmd = "-y -f concat -safe 0 -i \"" + listFile.absolutePath + "\" -c copy " + fastStartArg +
+            "\"" + outputFile.absolutePath + "\""
+        val session = FFmpegKit.execute(cmd)
+        if (!ReturnCode.isSuccess(session.returnCode)) throw Exception("分段拼接失败: " + session.returnCode)
+        if (!outputFile.exists() || outputFile.length() < 1024) throw Exception("拼接输出文件无效")
+    }
+
+    /**
      * 裁剪已有视频文件的开头（用于直链 MP4/FLV/WebM 等已封装好的文件）
      * 采用输入侧 -ss 配合 -c copy，不重新编码，速度快且画质无损
      * @param inputFile 原始视频文件

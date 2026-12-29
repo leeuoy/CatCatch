@@ -53,6 +53,12 @@ class DownloadService : Service() {
         const val EXTRA_TRIM_START = "trim_start"
         /** 附加参数：裁剪区间结束秒数（0 表示保留到结尾） */
         const val EXTRA_TRIM_END = "trim_end"
+        /** 动作：对已完成任务执行区间剪辑（挖掉指定区间并把前后两段拼接） */
+        const val ACTION_CUTOUT = "cutout"
+        /** 附加参数：要删除的区间起始秒数（0 表示从视频开头算起） */
+        const val EXTRA_CUT_START = "cut_start"
+        /** 附加参数：要删除的区间结束秒数（0 表示一直删到视频结尾） */
+        const val EXTRA_CUT_END = "cut_end"
         private const val FOREGROUND_NOTIFICATION_ID = 1000
         /** 部分下载阈值：成功率 >= 80% 时继续合并保存 */
         private const val PARTIAL_DOWNLOAD_THRESHOLD = 0.8f
@@ -85,6 +91,24 @@ class DownloadService : Service() {
                 putExtra(EXTRA_ACTION, ACTION_TRIM)
                 putExtra(EXTRA_TRIM_START, startSeconds)
                 putExtra(EXTRA_TRIM_END, endSeconds)
+            }
+            context.startForegroundService(intent)
+        }
+
+        /**
+         * 请求对已完成任务执行区间剪辑：删除指定区间，并把前后剩余内容拼接为一个完整视频
+         * 例如删除 50s-100s，则最终视频 = [0s, 50s) + [100s, 结尾)
+         * @param context 上下文
+         * @param taskId 目标任务 ID
+         * @param cutStartSeconds 要删除区间的起始秒数（0 表示从视频开头算起）
+         * @param cutEndSeconds 要删除区间的结束秒数（0 表示一直删到视频结尾）
+         */
+        fun cutOut(context: Context, taskId: Long, cutStartSeconds: Int, cutEndSeconds: Int) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                putExtra(EXTRA_TASK_ID, taskId)
+                putExtra(EXTRA_ACTION, ACTION_CUTOUT)
+                putExtra(EXTRA_CUT_START, cutStartSeconds)
+                putExtra(EXTRA_CUT_END, cutEndSeconds)
             }
             context.startForegroundService(intent)
         }
@@ -142,6 +166,27 @@ class DownloadService : Service() {
             val job = serviceScope.launch {
                 trimCompletedTask(taskId, startSeconds, endSeconds)
                 // 裁剪结束后从任务表移除自身，再判断是否需要释放前台服务
+                transcodeJobs.remove(taskId)
+                stopSelfIfIdle()
+            }
+            transcodeJobs[taskId] = job
+            updateForegroundNotification()
+            return START_STICKY
+        }
+
+        // 区间剪辑：删除指定区间并把前后剩余内容拼接，同样不进入下载队列
+        if (action == ACTION_CUTOUT) {
+            startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification())
+            // 同一任务已有裁剪/剪辑/转码在进行中时忽略重复请求，避免并发改写同一个文件
+            if (transcodeJobs[taskId]?.isActive == true) {
+                Log.w(TAG, "[$taskId] 已有裁剪或剪辑任务在运行，忽略本次请求")
+                return START_STICKY
+            }
+            val cutStart = intent.getIntExtra(EXTRA_CUT_START, 0)
+            val cutEnd = intent.getIntExtra(EXTRA_CUT_END, 0)
+            val job = serviceScope.launch {
+                cutOutCompletedTask(taskId, cutStart, cutEnd)
+                // 剪辑结束后从任务表移除自身，再判断是否需要释放前台服务
                 transcodeJobs.remove(taskId)
                 stopSelfIfIdle()
             }
@@ -667,8 +712,6 @@ class DownloadService : Service() {
 
     /**
      * 对已下载完成的任务执行二次裁剪（裁去开头、或截取任意时间区间）
-     * 流程：定位原文件 → 用 FFmpeg 无损裁剪到临时文件 → 用临时文件替换原文件 → 更新任务记录
-     * 全程先写临时文件再替换，裁剪失败时原文件保持不变，避免损坏用户已有视频
      * @param taskId 目标任务 ID
      * @param startSeconds 保留区间的起始秒数（0 表示从视频开头保留）
      * @param endSeconds 保留区间的结束秒数（0 表示保留到视频结尾）
@@ -684,25 +727,100 @@ class DownloadService : Service() {
             Log.w(taskTag, "[$taskId] 结束时间必须大于开始时间，跳过")
             return
         }
+        rewriteCompletedVideo(
+            taskId = taskId,
+            startSeconds = startSeconds,
+            endSeconds = endSeconds,
+            pendingMessage = "裁剪中...",
+            workDirName = "retrim",
+            operationLabel = "裁剪",
+            successMessage = if (endSeconds > 0) {
+                "裁剪完成（保留 $startSeconds-$endSeconds 秒）"
+            } else {
+                "裁剪完成（裁掉开头 $startSeconds 秒）"
+            },
+            transform = { source, output ->
+                ffmpegConverter.trimVideoRange(source, output, startSeconds, endSeconds)
+            }
+        )
+    }
+
+    /**
+     * 对已下载完成的任务执行区间剪辑：删除指定区间，并把前后剩余内容拼接为一个完整视频
+     * 例如删除 50s-100s，则最终视频 = [0s, 50s) + [100s, 结尾)
+     * @param taskId 目标任务 ID
+     * @param cutStartSeconds 要删除区间的起始秒数（0 表示从视频开头算起）
+     * @param cutEndSeconds 要删除区间的结束秒数（0 表示一直删到视频结尾）
+     */
+    private suspend fun cutOutCompletedTask(taskId: Long, cutStartSeconds: Int, cutEndSeconds: Int) {
+        val taskTag = "DownloadService"
+        // 剪辑必须给出有效区间：结束时间需大于开始时间，否则没有任何内容可删
+        if (cutStartSeconds < 0 || cutEndSeconds <= 0) {
+            Log.w(taskTag, "[$taskId] 剪辑区间无效，跳过")
+            return
+        }
+        if (cutEndSeconds <= cutStartSeconds) {
+            Log.w(taskTag, "[$taskId] 结束时间必须大于开始时间，跳过")
+            return
+        }
+        rewriteCompletedVideo(
+            taskId = taskId,
+            // 剪辑后剩余内容是拼接结果，不再对应原视频的连续区间，因此不写入裁剪标记
+            startSeconds = 0,
+            endSeconds = 0,
+            pendingMessage = "剪辑中...",
+            workDirName = "recut",
+            operationLabel = "剪辑",
+            successMessage = "剪辑完成（已删除 $cutStartSeconds-$cutEndSeconds 秒）",
+            transform = { source, output ->
+                ffmpegConverter.cutOutVideoRange(source, output, cutStartSeconds, cutEndSeconds)
+            }
+        )
+    }
+
+    /**
+     * 已完成任务视频改写的通用流程（裁剪与区间剪辑共用）
+     * 流程：定位原文件 → 用调用方提供的 transform 生成新文件 → 用新文件替换原文件 → 更新任务记录
+     * 全程先写临时文件再替换，处理失败时原文件保持不变，避免损坏用户已有视频
+     * @param taskId 目标任务 ID
+     * @param startSeconds 写入任务记录的裁剪区间起始秒数（剪辑模式下传 0，表示不做裁剪标记）
+     * @param endSeconds 写入任务记录的裁剪区间结束秒数（剪辑模式下传 0，表示不做裁剪标记）
+     * @param pendingMessage 处理过程中的状态提示文案
+     * @param workDirName 临时工作子目录名，用于区分不同类型的处理
+     * @param operationLabel 操作名称，用于拼接失败提示文案
+     * @param successMessage 处理成功后的状态提示文案
+     * @param transform 具体的视频改写函数：入参为源文件与输出文件，返回改写结果
+     */
+    private suspend fun rewriteCompletedVideo(
+        taskId: Long,
+        startSeconds: Int,
+        endSeconds: Int,
+        pendingMessage: String,
+        workDirName: String,
+        operationLabel: String,
+        successMessage: String,
+        transform: suspend (File, File) -> Result<File>
+    ) {
+        val taskTag = "DownloadService"
 
         val task = repository.getTaskById(taskId)
         if (task == null) {
-            Log.w(taskTag, "[$taskId] 任务不存在，跳过裁剪")
+            Log.w(taskTag, "[$taskId] 任务不存在，跳过$operationLabel")
             return
         }
         if (task.status != TaskStatus.COMPLETED) {
-            Log.w(taskTag, "[$taskId] 任务未完成，跳过裁剪")
+            Log.w(taskTag, "[$taskId] 任务未完成，跳过$operationLabel")
             return
         }
 
         // 标记任务进入处理中，便于列表展示进度提示
-        repository.updateTaskStatus(taskId, TaskStatus.TRANSCODING, message = "裁剪中...")
-        showNotification(task.outputName, "裁剪中...")
+        repository.updateTaskStatus(taskId, TaskStatus.TRANSCODING, message = pendingMessage)
+        showNotification(task.outputName, pendingMessage)
 
         try {
             val useSaf = task.saveMode == 1
-            // 临时工作目录：存放从 SAF 读出的源文件与裁剪输出，处理完统一清理
-            val workDir = File(cacheDir, "retrim").apply {
+            // 临时工作目录：存放从 SAF 读出的源文件与处理输出，处理完统一清理
+            val workDir = File(cacheDir, workDirName).apply {
                 if (!exists()) mkdirs()
             }
             val stamp = System.currentTimeMillis()
@@ -716,8 +834,8 @@ class DownloadService : Service() {
                 val doc = docUri?.let { DocumentFile.fromSingleUri(this, it) }
                     ?: findSafDocument(task.outputDir, task.outputName)
                 if (doc == null || !doc.exists()) {
-                    Log.e(taskTag, "[$taskId] 未找到 SAF 源文件，无法裁剪")
-                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: 源文件不存在")
+                    Log.e(taskTag, "[$taskId] 未找到 SAF 源文件，无法$operationLabel")
+                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "${operationLabel}失败: 源文件不存在")
                     return
                 }
                 safSourceDoc = doc
@@ -733,35 +851,35 @@ class DownloadService : Service() {
                 val candidate = saved?.takeIf { it.exists() }
                     ?: File(task.outputDir, task.displayName).takeIf { it.exists() }
                 if (candidate == null) {
-                    Log.e(taskTag, "[$taskId] 未找到本地源文件，无法裁剪")
-                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: 源文件不存在")
+                    Log.e(taskTag, "[$taskId] 未找到本地源文件，无法$operationLabel")
+                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "${operationLabel}失败: 源文件不存在")
                     return
                 }
                 sourceFile = candidate
             }
 
-            // ---------- 第二步：执行无损裁剪 ----------
+            // ---------- 第二步：执行具体的视频改写 ----------
             val ext = sourceFile.name.substringAfterLast('.', "").takeIf { it.isNotEmpty() } ?: "mp4"
-            val trimmedFile = File(workDir, "trimmed_$stamp.$ext")
-            val trimResult = ffmpegConverter.trimVideoRange(sourceFile, trimmedFile, startSeconds, endSeconds)
-            if (trimResult.isFailure) {
-                val error = trimResult.exceptionOrNull()?.message ?: "未知错误"
-                Log.e(taskTag, "[$taskId] 裁剪失败: $error")
-                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: $error")
+            val processedFile = File(workDir, "processed_$stamp.$ext")
+            val processResult = transform(sourceFile, processedFile)
+            if (processResult.isFailure) {
+                val error = processResult.exceptionOrNull()?.message ?: "未知错误"
+                Log.e(taskTag, "[$taskId] $operationLabel 失败: $error")
+                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "${operationLabel}失败: $error")
                 // 清理临时文件，原文件保持不变
-                trimmedFile.delete()
+                processedFile.delete()
                 if (useSaf) sourceFile.delete()
                 return
             }
-            val output = trimResult.getOrThrow()
-            // 无裁剪需求时 FFmpeg 会直接返回源文件，此时无需替换
+            val output = processResult.getOrThrow()
+            // 无需改写时 FFmpeg 会直接返回源文件，此时无需替换
             if (output.absolutePath == sourceFile.absolutePath) {
-                Log.i(taskTag, "[$taskId] 裁剪区间覆盖全片，文件无需替换")
-                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪完成")
+                Log.i(taskTag, "[$taskId] 处理区间覆盖全片，文件无需替换")
+                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "${operationLabel}完成")
                 return
             }
 
-            // ---------- 第三步：用裁剪结果替换原文件 ----------
+            // ---------- 第三步：用处理结果替换原文件 ----------
             val newSize = output.length()
             val newInfo = ffmpegConverter.extractVideoInfo(output)
             // 时长解析失败时传 null 保留原有值，避免把已知时长误置为 0
@@ -831,14 +949,15 @@ class DownloadService : Service() {
                 }
             }
 
-            // 清理临时源文件与裁剪输出（DIRECT 模式下若已重命名则文件已不在临时目录）
+            // 清理临时源文件与处理输出（DIRECT 模式下若已重命名则文件已不在临时目录）
             if (useSaf) sourceFile.delete()
             if (output.exists() && output.parentFile == workDir) output.delete()
 
-            // 二次裁剪后清除旧的裁剪标记：文件内容已变化，重试下载时应重新获取原始视频
+            // 二次处理会改变文件内容：DIRECT 模式下清除旧的裁剪标记，重试下载时应重新获取原始视频
             if (!useSaf) clearTrimMarker(File(savedPath))
 
             // 更新任务记录：保存路径、文件大小、时长、分辨率与本次裁剪配置
+            // 剪辑模式传入 0/0，表示该文件不再对应原始视频的连续区间，列表不再展示裁剪标签
             repository.updateTaskTrimResult(
                 taskId = taskId,
                 savedPath = savedPath,
@@ -849,20 +968,20 @@ class DownloadService : Service() {
             repository.updateTaskStatus(
                 taskId, TaskStatus.COMPLETED,
                 progress = 1f,
-                message = if (endSeconds > 0) "裁剪完成（保留 $startSeconds-$endSeconds 秒）" else "裁剪完成（裁掉开头 $startSeconds 秒）",
+                message = successMessage,
                 fileSize = newSize,
                 duration = newDuration,
                 resolution = newResolution,
                 savedPath = savedPath
             )
-            Log.i(taskTag, "[$taskId] 二次裁剪完成: $savedPath ($newSize bytes)")
+            Log.i(taskTag, "[$taskId] $operationLabel 完成: $savedPath ($newSize bytes)")
             // 完成后发送系统通知，便于用户切到后台时也能感知结果
             NotificationUtil.showDownloadComplete(this, task.outputName, savedPath)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(taskTag, "[$taskId] 二次裁剪异常", e)
-            repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: ${e.message}")
+            Log.e(taskTag, "[$taskId] $operationLabel 异常", e)
+            repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "${operationLabel}失败: ${e.message}")
         }
     }
 
