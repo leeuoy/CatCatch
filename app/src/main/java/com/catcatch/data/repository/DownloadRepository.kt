@@ -91,6 +91,32 @@ class DownloadRepository(
     }
 
     /**
+     * 更新任务的文件保存结果与裁剪配置（用于已完成任务的二次裁剪）
+     * @param taskId 任务 ID
+     * @param savedPath 裁剪后文件的实际保存路径
+     * @param fileSize 裁剪后文件大小
+     * @param trimStartSeconds 本次裁剪应用的起始秒数（-1 表示跟随全局设置）
+     * @param trimEndSeconds 本次裁剪保留的结束秒数（0 表示保留到结尾）
+     */
+    suspend fun updateTaskTrimResult(
+        taskId: Long,
+        savedPath: String,
+        fileSize: Long,
+        trimStartSeconds: Int,
+        trimEndSeconds: Int
+    ) {
+        val entity = taskDao.getTaskById(taskId) ?: return
+        // 仅更新文件与裁剪相关信息，保留任务状态、创建时间等原有字段
+        val updated = entity.copy(
+            savedPath = savedPath,
+            fileSize = fileSize,
+            trimStartSeconds = trimStartSeconds,
+            trimEndSeconds = trimEndSeconds
+        )
+        taskDao.update(updated)
+    }
+
+    /**
      * 删除任务
      */
     suspend fun deleteTask(taskId: Long) {
@@ -207,7 +233,9 @@ class DownloadRepository(
             savedPath = savedPath,
             saveMode = saveMode,
             // 本任务单独指定的裁剪时长，-1 表示跟随全局设置
-            trimStartSeconds = trimStartSeconds
+            trimStartSeconds = trimStartSeconds,
+            // 本任务裁剪保留的结束秒数，0 表示保留到视频结尾
+            trimEndSeconds = trimEndSeconds
         )
     }
 

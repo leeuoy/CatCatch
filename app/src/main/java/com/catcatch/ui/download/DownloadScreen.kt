@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -33,9 +34,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -221,20 +225,29 @@ fun DownloadScreen(
     selectedCompletedTask?.let { task ->
         CompletedTaskDialog(
             task = task,
-            onDismiss = { selectedCompletedTask = null }
+            onDismiss = { selectedCompletedTask = null },
+            // 裁剪确认后提交给 ViewModel，由前台服务在后台执行实际裁剪
+            onTrim = { startSeconds, endSeconds ->
+                viewModel.trimCompletedTask(task.id, startSeconds, endSeconds)
+                selectedCompletedTask = null
+            }
         )
     }
 }
 
 /**
  * 完成任务详情弹窗
+ * 支持播放、打开目录，以及对已下载视频进行二次裁剪（裁头 / 截取任意区间）
  */
 @Composable
 private fun CompletedTaskDialog(
     task: DownloadTask,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onTrim: (startSeconds: Int, endSeconds: Int) -> Unit
 ) {
     val context = LocalContext.current
+    // 控制裁剪配置弹窗的显示
+    var showTrimDialog by remember { mutableStateOf(false) }
 
     // 显示文件存储路径
     val displayPath = when {
@@ -283,6 +296,18 @@ private fun CompletedTaskDialog(
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                // 已应用的裁剪配置提示
+                if (task.trimStartSeconds > 0 || task.trimEndSeconds > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "当前裁剪区间: " +
+                            if (task.trimEndSeconds > 0) "${task.trimStartSeconds}s - ${task.trimEndSeconds}s"
+                            else "裁掉开头 ${task.trimStartSeconds}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         },
         confirmButton = {
@@ -297,7 +322,7 @@ private fun CompletedTaskDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("播放视频")
+                    Text("播放")
                 }
                 TextButton(onClick = {
                     openFileDirectory(context, task)
@@ -309,7 +334,17 @@ private fun CompletedTaskDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("打开目录")
+                    Text("目录")
+                }
+                // 裁剪入口：对已完成文件重新裁头或截取区间
+                TextButton(onClick = { showTrimDialog = true }) {
+                    Icon(
+                        Icons.Default.ContentCut,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("裁剪")
                 }
             }
         },
@@ -317,6 +352,145 @@ private fun CompletedTaskDialog(
             TextButton(onClick = onDismiss) {
                 Text("关闭")
             }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
+
+    // 裁剪参数配置弹窗
+    if (showTrimDialog) {
+        TrimTaskDialog(
+            task = task,
+            onDismiss = { showTrimDialog = false },
+            onConfirm = { startSeconds, endSeconds ->
+                showTrimDialog = false
+                onTrim(startSeconds, endSeconds)
+            }
+        )
+    }
+}
+
+/**
+ * 已下载视频裁剪配置弹窗
+ * 支持两种裁剪方式：
+ * 1. 仅裁掉开头：设置「起始时间」，结束时间留空
+ * 2. 截取区间：同时设置「起始时间」与「结束时间」
+ */
+@Composable
+private fun TrimTaskDialog(
+    task: DownloadTask,
+    onDismiss: () -> Unit,
+    onConfirm: (startSeconds: Int, endSeconds: Int) -> Unit
+) {
+    // 起始秒数输入（空表示从 0 开始保留）
+    var startText by remember { mutableStateOf(if (task.trimStartSeconds > 0) task.trimStartSeconds.toString() else "") }
+    // 结束秒数输入（空表示保留到结尾）
+    var endText by remember { mutableStateOf(if (task.trimEndSeconds > 0) task.trimEndSeconds.toString() else "") }
+
+    // 解析输入并做基础校验
+    val startSeconds = startText.trim().toIntOrNull() ?: 0
+    val endSeconds = endText.trim().toIntOrNull() ?: 0
+    // 结束时间若填写则必须大于起始时间
+    val endInvalid = endText.trim().isNotEmpty() && (endSeconds <= 0 || endSeconds <= startSeconds)
+    // 起止都为空表示没有任何裁剪动作
+    val noChange = startText.trim().isEmpty() && endText.trim().isEmpty()
+    // 视频总时长（秒），用于提示有效取值范围
+    val durationSec = task.duration.toInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("裁剪视频") },
+        text = {
+            Column {
+                Text(
+                    text = "起始时间之前的画面将被裁掉；填写结束时间则只保留该区间内的内容。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = startText,
+                    onValueChange = { value ->
+                        // 仅允许数字输入，并限制最大位数，避免异常数值
+                        startText = value.filter { it.isDigit() }.take(6)
+                    },
+                    label = { Text("起始时间（秒）") },
+                    placeholder = { Text("0") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = endText,
+                    onValueChange = { value ->
+                        endText = value.filter { it.isDigit() }.take(6)
+                    },
+                    label = { Text("结束时间（秒，留空表示到结尾）") },
+                    placeholder = { Text(if (durationSec > 0) "最大 $durationSec" else "留空") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = endInvalid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                // 校验提示
+                if (endInvalid) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "结束时间必须大于起始时间",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                // 快捷选项：一键裁掉常见时长的开头
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "快捷裁剪开头",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(5, 10, 30, 60).forEach { seconds ->
+                        TextButton(onClick = {
+                            startText = seconds.toString()
+                            endText = ""
+                        }) {
+                            Text("${seconds}s")
+                        }
+                    }
+                }
+
+                // 裁剪结果预览
+                if (!noChange && !endInvalid) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val preview = if (endSeconds > 0) {
+                        "将保留 ${startSeconds}s - ${endSeconds}s（共 ${endSeconds - startSeconds} 秒）"
+                    } else {
+                        "将裁掉开头 ${startSeconds}s，保留剩余全部内容"
+                    }
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(startSeconds, if (endSeconds > 0) endSeconds else 0) },
+                enabled = !noChange && !endInvalid
+            ) {
+                Text("开始裁剪")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         },
         shape = RoundedCornerShape(16.dp)
     )

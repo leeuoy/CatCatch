@@ -277,6 +277,30 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
+     * 对已完成任务执行二次裁剪（裁去开头或截取任意时间区间）
+     * @param taskId 目标任务 ID
+     * @param startSeconds 保留区间的起始秒数（0 表示从视频开头保留）
+     * @param endSeconds 保留区间的结束秒数（0 表示保留到视频结尾）
+     */
+    fun trimCompletedTask(taskId: Long, startSeconds: Int, endSeconds: Int) {
+        // 起止均未设置时无需裁剪
+        if (startSeconds <= 0 && endSeconds <= 0) {
+            _uiEventState.update { it.copy(error = "请设置裁剪的起始或结束时间") }
+            return
+        }
+        // 结束时间必须大于起始时间，否则区间为空
+        if (endSeconds > 0 && endSeconds <= startSeconds) {
+            _uiEventState.update { it.copy(error = "结束时间必须大于起始时间") }
+            return
+        }
+        viewModelScope.launch {
+            // 二次裁剪交给前台服务执行，保证切到后台也能完成
+            DownloadService.trim(context, taskId, startSeconds, endSeconds)
+            _uiEventState.update { it.copy(success = "已开始裁剪，请稍候") }
+        }
+    }
+
+    /**
      * 清除错误消息
      */
     fun clearError() {

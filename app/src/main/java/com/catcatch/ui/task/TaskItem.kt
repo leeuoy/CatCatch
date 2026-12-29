@@ -131,8 +131,9 @@ fun TaskItem(
 
                     if (!isSelectionMode) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        // 任务单独指定了裁剪时长时，展示紧凑标记，便于用户确认该任务的裁剪配置
-                        if (task.trimStartSeconds > 0) {
+                        // 任务单独指定了裁剪配置时展示紧凑标记，便于用户确认该任务的裁剪范围
+                        // 有结束时间表示区间裁剪，否则表示仅裁掉开头
+                        if (task.trimStartSeconds > 0 || task.trimEndSeconds > 0) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -140,7 +141,13 @@ fun TaskItem(
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             ) {
                                 Text(
-                                    "裁${task.trimStartSeconds}s",
+                                    text = if (task.trimEndSeconds > 0) {
+                                        // 区间裁剪：显示保留的时间段
+                                        "${task.trimStartSeconds}-${task.trimEndSeconds}s"
+                                    } else {
+                                        // 仅裁头：显示裁掉的开头时长
+                                        "裁${task.trimStartSeconds}s"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )

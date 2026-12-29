@@ -163,6 +163,53 @@ class FFmpegConverter {
     }
 
     /**
+     * 裁剪已有视频文件的任意时间区间（用于已下载完成视频的二次裁剪）
+     * 采用输入侧 -ss 快速定位 + 输出侧 -t 限制时长 + -c copy，不重新编码，速度快且画质无损
+     * @param inputFile 原始视频文件
+     * @param outputFile 裁剪后的输出文件
+     * @param startSeconds 保留区间的起始秒数（0 表示从视频开头开始保留）
+     * @param endSeconds 保留区间的结束秒数（0 表示保留到视频结尾）
+     * @return 成功返回裁剪后的文件，失败抛出异常
+     */
+    suspend fun trimVideoRange(
+        inputFile: File,
+        outputFile: File,
+        startSeconds: Int,
+        endSeconds: Int
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            // 起止都无值等价于不裁剪，直接返回原文件
+            val safeStart = startSeconds.coerceAtLeast(0)
+            val safeEnd = endSeconds.coerceAtLeast(0)
+            if (safeStart <= 0 && safeEnd <= 0) return@runCatching inputFile
+            // 结束时间必须大于开始时间，否则区间为空
+            if (safeEnd > 0 && safeEnd <= safeStart) throw Exception("结束时间必须大于开始时间")
+            if (!inputFile.exists() || inputFile.length() <= 0) throw Exception("输入文件不存在或为空")
+            if (!isFFmpegKitAvailable()) throw Exception("FFmpeg-kit 不可用，无法裁剪")
+
+            if (outputFile.exists()) outputFile.delete()
+            Log.i(TAG, "开始区间裁剪: ${inputFile.name}, 区间=[${safeStart}s, ${if (safeEnd > 0) "${safeEnd}s" else "结尾"}]")
+
+            // 输入侧 -ss 实现快速 seek；结束位置用输出侧 -t（时长）表达，避免 -to 与 seek 语义混淆
+            val seekArg = if (safeStart > 0) "-ss $safeStart " else ""
+            val durationArg = if (safeEnd > 0) "-t ${safeEnd - safeStart} " else ""
+            // +faststart 仅对 mp4/mov 系封装有效，输出为 ts 等其他容器时必须省略，否则 ffmpeg 报参数错误
+            val outputExt = outputFile.name.substringAfterLast('.', "").lowercase()
+            val fastStartArg = if (outputExt == "mp4" || outputExt == "mov" || outputExt == "m4v") "-movflags +faststart " else ""
+            val cmd = "-y ${seekArg}-i \"" + inputFile.absolutePath + "\" " + durationArg +
+                "-c copy " + fastStartArg + "\"" + outputFile.absolutePath + "\""
+            val session = FFmpegKit.execute(cmd)
+            if (!ReturnCode.isSuccess(session.returnCode)) {
+                throw Exception("裁剪失败: " + session.returnCode)
+            }
+            if (!outputFile.exists() || outputFile.length() < 1024) throw Exception("裁剪输出文件无效")
+
+            Log.i(TAG, "区间裁剪完成: " + outputFile.length() + " bytes")
+            outputFile
+        }
+    }
+
+    /**
      * 裁剪已有视频文件的开头（用于直链 MP4/FLV/WebM 等已封装好的文件）
      * 采用输入侧 -ss 配合 -c copy，不重新编码，速度快且画质无损
      * @param inputFile 原始视频文件

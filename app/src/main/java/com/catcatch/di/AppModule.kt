@@ -66,6 +66,13 @@ object AppModule {
                     db.execSQL("ALTER TABLE tasks ADD COLUMN trimStartSeconds INTEGER NOT NULL DEFAULT -1")
                 }
             })
+            // 从 v8 升级到 v9：tasks 表新增 trimEndSeconds 字段（裁剪结束时间，支持裁剪任意区间）
+            // 默认值 0 表示保留到视频结尾，历史任务行为保持不变
+            .addMigrations(object : androidx.room.migration.Migration(8, 9) {
+                override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE tasks ADD COLUMN trimEndSeconds INTEGER NOT NULL DEFAULT 0")
+                }
+            })
             // 兜底策略：遇到未定义的迁移路径时重建表，避免应用启动崩溃
             .fallbackToDestructiveMigration()
             .build()

@@ -16,8 +16,17 @@
         MAX_OBJECT_DEPTH: 2,
         MAX_PROPERTIES: 100,
         SCAN_DELAY_1: 2000,
-        SCAN_DELAY_2: 5000
+        SCAN_DELAY_2: 5000,
+        // 页面标题多轮重试间隔（毫秒）：页面标题往往晚于嗅探时机才渲染出来，
+        // 采用指数退避多轮轮询，累计约 11 秒，覆盖骨架屏 → 详情渲染 → 延迟加载场景
+        TITLE_RETRY_DELAYS: [500, 1500, 3000, 6000]
     };
+
+    // 常见占位标题（命中时说明页面尚未渲染出真实标题，需要继续重试）
+    const TITLE_PLACEHOLDERS = [
+        '加载中', '正在加载', '请稍候', 'loading', '首页', 'home',
+        'untitled', '无标题', '新标签页', 'null', 'undefined'
+    ];
 
     // ==================== 状态 ====================
     const state = {
@@ -28,7 +37,11 @@
         initialized: false,
         networkInitialized: false,
         domInitialized: false,
-        disguiseInitialized: false
+        disguiseInitialized: false,
+        // 页面标题重试状态：已确认拿到有效标题后置为 true，停止后续轮询
+        titleResolved: false,
+        // 标题重试定时器集合，切换页面时统一清理，避免旧页面定时器污染新页面
+        titleTimers: []
     };
 
     // ==================== 工具函数 ====================
@@ -615,23 +628,117 @@
     }
 
     // ==================== 获取页面标题 ====================
-    function getPageTitle() {
-        const selectors = ['h1', 'title', '[class*="title"]', '[class*="video-title"]'];
+    /**
+     * 判断标题是否为无意义的占位文本
+     * 占位标题意味着页面正文尚未渲染完成，此时不应结束标题轮询
+     * @param {string} title 待检测的标题文本
+     * @return {boolean} true 表示是占位标题，需要继续等待
+     */
+    function isPlaceholderTitle(title) {
+        if (!title) return true;
+        const lower = title.trim().toLowerCase();
+        // 空串或过短文本（单字符）通常不是有效标题
+        if (lower.length < 2) return true;
+        return TITLE_PLACEHOLDERS.some(function(p) { return lower === p || lower.indexOf(p) === 0; });
+    }
+
+    /**
+     * 从当前 DOM 中挑选最合适的页面标题（不做任何通知，纯取值）
+     * 按优先级从具体到泛化依次尝试多个选择器，并过滤掉占位标题
+     * @return {string} 清洗后的标题；页面尚未渲染出有效标题时返回空串
+     */
+    function pickPageTitle() {
+        // 选择器顺序：视频详情页标题 > 站点标题标签 > 通用标题类名
+        const selectors = [
+            'h1',
+            '.video-title',
+            '[class*="video-title"]',
+            '[class*="videoTitle"]',
+            '[class*="media-title"]',
+            '[class*="detail-title"]',
+            '[class*="title"]',
+            'meta[property="og:title"]'
+        ];
         for (const selector of selectors) {
             const el = document.querySelector(selector);
-            if (el && el.textContent && el.textContent.trim()) {
-                const title = el.textContent.trim().replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
-                try {
-                    window.Android.onTitle(title);
-                } catch (e) {}
-                return title;
-            }
+            if (!el) continue;
+            // og:title 是 meta 标签，需要读取 content 属性而非 textContent
+            const raw = selector.indexOf('meta[') === 0 ? el.getAttribute('content') : el.textContent;
+            if (!raw) continue;
+            const text = raw.trim();
+            if (isPlaceholderTitle(text)) continue;
+            // 过滤非法文件名字符，并限制长度，避免生成超长文件名
+            return text.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
         }
-        const title = document.title.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
+        // 兜底使用 document.title（同样需要过滤占位标题）
+        const docTitle = (document.title || '').trim();
+        if (!isPlaceholderTitle(docTitle)) {
+            return docTitle.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
+        }
+        return '';
+    }
+
+    /**
+     * 停止所有标题重试定时器
+     * 用于拿到有效标题后立即止损，以及页面切换时清理旧定时器
+     */
+    function clearTitleTimers() {
+        state.titleTimers.forEach(function(timer) { clearTimeout(timer); });
+        state.titleTimers = [];
+    }
+
+    /**
+     * 单轮标题抓取：取到有效标题则通知原生层并停止后续重试
+     * @return {boolean} true 表示本轮已成功获取并上报标题
+     */
+    function getPageTitle() {
+        // 已确认过标题则直接返回，避免重复回调原生层
+        if (state.titleResolved) return true;
+        const title = pickPageTitle();
+        if (!title) {
+            log('标题尚未就绪，等待下一轮重试');
+            return false;
+        }
+        state.titleResolved = true;
+        // 标题已确定，清理剩余重试任务
+        clearTitleTimers();
         try {
             window.Android.onTitle(title);
         } catch (e) {}
-        return title;
+        log('页面标题已获取: ' + title);
+        return true;
+    }
+
+    /**
+     * 启动多轮指数退避标题抓取
+     * 页面标题通常在骨架屏渲染、接口返回、懒加载之后才出现，
+     * 单次固定延迟抓取容易落空，因此按 0.5s / 1.5s / 3s / 6s 多轮轮询，
+     * 任一轮拿到有效标题即停止；同时监听 DOMContentLoaded 与 load 事件提前命中
+     */
+    function scheduleTitleCapture() {
+        // 重置状态并清理上一次页面遗留的定时器
+        state.titleResolved = false;
+        clearTitleTimers();
+
+        // 事件驱动：DOM 结构就绪与资源加载完成都是标题可能出现的时机
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function onDomReady() {
+                document.removeEventListener('DOMContentLoaded', onDomReady);
+                getPageTitle();
+            });
+        }
+        window.addEventListener('load', function onLoad() {
+            window.removeEventListener('load', onLoad);
+            // load 事件触发时标题通常已就绪，多给一次机会
+            setTimeout(getPageTitle, 300);
+        });
+
+        // 定时轮询：按配置的间隔逐轮尝试，命中即由 getPageTitle 内部止损
+        // 延迟值本身即为相对页面开始的绝对时间点，直接使用而不做累加
+        CONFIG.TITLE_RETRY_DELAYS.forEach(function(delay) {
+            const timer = setTimeout(getPageTitle, delay);
+            state.titleTimers.push(timer);
+        });
     }
 
     // ==================== 清空状态 ====================
@@ -645,6 +752,9 @@
         state.networkInitialized = false;
         state.domInitialized = false;
         state.disguiseInitialized = false;
+        // 重置标题抓取状态并清理残留定时器，防止跨页面串扰
+        state.titleResolved = false;
+        clearTitleTimers();
         log('已清空状态');
     }
 
@@ -668,8 +778,8 @@
             observeDOM();
         }
 
-        // 获取页面标题
-        setTimeout(getPageTitle, 500);
+        // 启动多轮标题抓取（指数退避重试，避免骨架屏阶段抓空）
+        scheduleTitleCapture();
 
         // 延迟深度扫描
         setTimeout(deepScanEnhanced, CONFIG.SCAN_DELAY_1);
@@ -686,8 +796,8 @@
         // 仅启用网络拦截
         interceptNetworkRequests();
 
-        // 获取页面标题
-        setTimeout(getPageTitle, 500);
+        // 启动多轮标题抓取（指数退避重试，避免骨架屏阶段抓空）
+        scheduleTitleCapture();
     }
 
     // DOM 模式：仅启用 DOM 监听
@@ -704,8 +814,8 @@
             observeDOM();
         }
 
-        // 获取页面标题
-        setTimeout(getPageTitle, 500);
+        // 启动多轮标题抓取（指数退避重试，避免骨架屏阶段抓空）
+        scheduleTitleCapture();
     }
 
     // ==================== 伪装模式 ====================
@@ -1188,8 +1298,8 @@
         setupAdObserver();
         removeAdContainers();
 
-        // 获取页面标题
-        setTimeout(getPageTitle, 500);
+        // 启动多轮标题抓取（伪装模式广告/播放器加载较慢，重试机制尤为重要）
+        scheduleTitleCapture();
 
         // 延迟后自动点击播放按钮
         setTimeout(function() {
@@ -1233,6 +1343,8 @@
         scanJsonConfigs: scanJsonConfigs,
         scanPlayerInstances: scanPlayerInstances,
         getPageTitle: getPageTitle,
+        // 供原生层在页面内容二次变化（如 SPA 路由切换）时重新触发标题抓取
+        scheduleTitleCapture: scheduleTitleCapture,
         clearState: clearState,
         getLogs: function() { return state.logs; }
     };

@@ -47,6 +47,12 @@ class DownloadService : Service() {
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_ACTION = "action"
         const val ACTION_CANCEL = "cancel"
+        /** 动作：对已完成任务执行二次裁剪 */
+        const val ACTION_TRIM = "trim"
+        /** 附加参数：裁剪区间起始秒数（0 表示从开头保留） */
+        const val EXTRA_TRIM_START = "trim_start"
+        /** 附加参数：裁剪区间结束秒数（0 表示保留到结尾） */
+        const val EXTRA_TRIM_END = "trim_end"
         private const val FOREGROUND_NOTIFICATION_ID = 1000
         /** 部分下载阈值：成功率 >= 80% 时继续合并保存 */
         private const val PARTIAL_DOWNLOAD_THRESHOLD = 0.8f
@@ -62,6 +68,23 @@ class DownloadService : Service() {
             val intent = Intent(context, DownloadService::class.java).apply {
                 putExtra(EXTRA_TASK_ID, taskId)
                 putExtra(EXTRA_ACTION, ACTION_CANCEL)
+            }
+            context.startForegroundService(intent)
+        }
+
+        /**
+         * 请求对已完成任务执行二次裁剪
+         * @param context 上下文
+         * @param taskId 目标任务 ID
+         * @param startSeconds 裁剪区间起始秒数（保留从该秒开始的内容，0 表示从开头）
+         * @param endSeconds 裁剪区间结束秒数（保留到该秒为止，0 表示保留到结尾）
+         */
+        fun trim(context: Context, taskId: Long, startSeconds: Int, endSeconds: Int) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                putExtra(EXTRA_TASK_ID, taskId)
+                putExtra(EXTRA_ACTION, ACTION_TRIM)
+                putExtra(EXTRA_TRIM_START, startSeconds)
+                putExtra(EXTRA_TRIM_END, endSeconds)
             }
             context.startForegroundService(intent)
         }
@@ -103,6 +126,27 @@ class DownloadService : Service() {
         if (action == ACTION_CANCEL) {
             startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification())
             cancelTask(taskId)
+            return START_STICKY
+        }
+
+        // 二次裁剪：对已下载完成的任务重新裁剪文件区间，不进入下载队列
+        if (action == ACTION_TRIM) {
+            startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification())
+            // 同一任务已有裁剪/转码在进行中时忽略重复请求，避免并发改写同一个文件
+            if (transcodeJobs[taskId]?.isActive == true) {
+                Log.w(TAG, "[$taskId] 已有裁剪或转码任务在运行，忽略本次请求")
+                return START_STICKY
+            }
+            val startSeconds = intent.getIntExtra(EXTRA_TRIM_START, 0)
+            val endSeconds = intent.getIntExtra(EXTRA_TRIM_END, 0)
+            val job = serviceScope.launch {
+                trimCompletedTask(taskId, startSeconds, endSeconds)
+                // 裁剪结束后从任务表移除自身，再判断是否需要释放前台服务
+                transcodeJobs.remove(taskId)
+                stopSelfIfIdle()
+            }
+            transcodeJobs[taskId] = job
+            updateForegroundNotification()
             return START_STICKY
         }
 
@@ -619,6 +663,240 @@ class DownloadService : Service() {
             if (trimmedFile.exists()) trimmedFile.delete()
             sourceFile
         }
+    }
+
+    /**
+     * 对已下载完成的任务执行二次裁剪（裁去开头、或截取任意时间区间）
+     * 流程：定位原文件 → 用 FFmpeg 无损裁剪到临时文件 → 用临时文件替换原文件 → 更新任务记录
+     * 全程先写临时文件再替换，裁剪失败时原文件保持不变，避免损坏用户已有视频
+     * @param taskId 目标任务 ID
+     * @param startSeconds 保留区间的起始秒数（0 表示从视频开头保留）
+     * @param endSeconds 保留区间的结束秒数（0 表示保留到视频结尾）
+     */
+    private suspend fun trimCompletedTask(taskId: Long, startSeconds: Int, endSeconds: Int) {
+        val taskTag = "DownloadService"
+        // 起止参数均无效时直接结束，避免无意义的文件读写
+        if (startSeconds <= 0 && endSeconds <= 0) {
+            Log.w(taskTag, "[$taskId] 裁剪参数无效，跳过")
+            return
+        }
+        if (endSeconds > 0 && endSeconds <= startSeconds) {
+            Log.w(taskTag, "[$taskId] 结束时间必须大于开始时间，跳过")
+            return
+        }
+
+        val task = repository.getTaskById(taskId)
+        if (task == null) {
+            Log.w(taskTag, "[$taskId] 任务不存在，跳过裁剪")
+            return
+        }
+        if (task.status != TaskStatus.COMPLETED) {
+            Log.w(taskTag, "[$taskId] 任务未完成，跳过裁剪")
+            return
+        }
+
+        // 标记任务进入处理中，便于列表展示进度提示
+        repository.updateTaskStatus(taskId, TaskStatus.TRANSCODING, message = "裁剪中...")
+        showNotification(task.outputName, "裁剪中...")
+
+        try {
+            val useSaf = task.saveMode == 1
+            // 临时工作目录：存放从 SAF 读出的源文件与裁剪输出，处理完统一清理
+            val workDir = File(cacheDir, "retrim").apply {
+                if (!exists()) mkdirs()
+            }
+            val stamp = System.currentTimeMillis()
+
+            // ---------- 第一步：定位并准备可读的源文件 ----------
+            val sourceFile: File
+            var safSourceDoc: DocumentFile? = null
+            if (useSaf) {
+                // SAF 模式：先通过 content URI 把原文件复制到本地临时文件，再交给 FFmpeg 处理
+                val docUri = task.savedPath.takeIf { it.startsWith("content://") }?.let { Uri.parse(it) }
+                val doc = docUri?.let { DocumentFile.fromSingleUri(this, it) }
+                    ?: findSafDocument(task.outputDir, task.outputName)
+                if (doc == null || !doc.exists()) {
+                    Log.e(taskTag, "[$taskId] 未找到 SAF 源文件，无法裁剪")
+                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: 源文件不存在")
+                    return
+                }
+                safSourceDoc = doc
+                val ext = doc.name?.substringAfterLast('.', "")?.takeIf { it.isNotEmpty() } ?: "mp4"
+                val localSource = File(workDir, "source_$stamp.$ext")
+                contentResolver.openInputStream(doc.uri)?.use { input ->
+                    localSource.outputStream().use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
+                } ?: throw Exception("无法读取 SAF 源文件")
+                sourceFile = localSource
+            } else {
+                // DIRECT 模式：优先使用任务记录的实际路径，其次按目录 + 文件名拼接
+                val saved = task.savedPath.takeIf { it.startsWith("/") }?.let { File(it) }
+                val candidate = saved?.takeIf { it.exists() }
+                    ?: File(task.outputDir, task.displayName).takeIf { it.exists() }
+                if (candidate == null) {
+                    Log.e(taskTag, "[$taskId] 未找到本地源文件，无法裁剪")
+                    repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: 源文件不存在")
+                    return
+                }
+                sourceFile = candidate
+            }
+
+            // ---------- 第二步：执行无损裁剪 ----------
+            val ext = sourceFile.name.substringAfterLast('.', "").takeIf { it.isNotEmpty() } ?: "mp4"
+            val trimmedFile = File(workDir, "trimmed_$stamp.$ext")
+            val trimResult = ffmpegConverter.trimVideoRange(sourceFile, trimmedFile, startSeconds, endSeconds)
+            if (trimResult.isFailure) {
+                val error = trimResult.exceptionOrNull()?.message ?: "未知错误"
+                Log.e(taskTag, "[$taskId] 裁剪失败: $error")
+                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: $error")
+                // 清理临时文件，原文件保持不变
+                trimmedFile.delete()
+                if (useSaf) sourceFile.delete()
+                return
+            }
+            val output = trimResult.getOrThrow()
+            // 无裁剪需求时 FFmpeg 会直接返回源文件，此时无需替换
+            if (output.absolutePath == sourceFile.absolutePath) {
+                Log.i(taskTag, "[$taskId] 裁剪区间覆盖全片，文件无需替换")
+                repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪完成")
+                return
+            }
+
+            // ---------- 第三步：用裁剪结果替换原文件 ----------
+            val newSize = output.length()
+            val newInfo = ffmpegConverter.extractVideoInfo(output)
+            // 时长解析失败时传 null 保留原有值，避免把已知时长误置为 0
+            val newDuration = if (newInfo.durationUs > 0) newInfo.durationUs / 1_000_000.0 else null
+            val newResolution = newInfo.resolution.ifEmpty { null }
+            val savedPath = if (useSaf) {
+                // SAF 模式：写入同目录下的新文档，成功后删除旧文档，保证失败时旧文件仍在
+                val dir = DocumentFile.fromTreeUri(this, Uri.parse(task.outputDir))
+                    ?: throw Exception("SAF 目录不可用")
+                val finalName = "${task.outputName}.$ext"
+                // 先以临时名创建，写入成功后再重命名，避免中途失败留下半截文件
+                val tempDoc = dir.createFile(mimeTypeOf(ext), "trim_$stamp.$ext")
+                    ?: throw Exception("无法在 SAF 目录创建文件")
+                contentResolver.openOutputStream(tempDoc.uri)?.use { out ->
+                    output.inputStream().use { input -> input.copyTo(out, bufferSize = 256 * 1024) }
+                } ?: throw Exception("无法写入 SAF 文件")
+                // 删除旧文档，再把临时文档重命名为正式文件名
+                val oldDeleted = runCatching { safSourceDoc?.delete() == true }.getOrDefault(false)
+                // renameTo 成功时文件已就地更名，URI 不变，仍指向同一文档
+                var renamed = runCatching { tempDoc.renameTo(finalName) }.getOrDefault(false)
+                if (!renamed && !oldDeleted) {
+                    // 首次重命名失败且旧文档确实未被删除（同名冲突），删除后重试一次
+                    runCatching { safSourceDoc?.delete() }
+                    renamed = runCatching { tempDoc.renameTo(finalName) }.getOrDefault(false)
+                }
+                if (!renamed) {
+                    Log.w(taskTag, "[$taskId] SAF 文件重命名失败，保留临时文件名: ${tempDoc.name}")
+                }
+                tempDoc.uri.toString()
+            } else {
+                // DIRECT 模式：裁剪输出位于应用缓存目录（内部存储），与下载目录可能跨分区，
+                // 直接 renameTo 会失败，因此先把结果写到「同目录临时文件」，再原子替换原文件
+                // 目标文件沿用源文件的实际路径，避免任务记录路径与目录不一致时写错位置
+                val target = sourceFile
+                val tempTarget = File(target.parentFile, "${target.name}.trimtmp")
+                val backupTarget = File(target.parentFile, "${target.name}.trimbak")
+                tempTarget.delete()
+                output.inputStream().use { input ->
+                    tempTarget.outputStream().use { out -> input.copyTo(out, bufferSize = 256 * 1024) }
+                }
+                // 校验临时文件大小，写入不完整时立即中止，原文件不受影响
+                if (tempTarget.length() < newSize) {
+                    tempTarget.delete()
+                    throw Exception("写入目标文件失败，大小校验不通过")
+                }
+                // 先把原文件改名为备份，再把临时文件改名为正式文件，任一步失败都能回滚
+                backupTarget.delete()
+                val backedUp = target.renameTo(backupTarget)
+                if (!backedUp) {
+                    // 原文件无法改名（可能被占用），退化为直接覆盖写入
+                    Log.w(taskTag, "[$taskId] 原文件备份失败，改为直接覆盖: ${target.name}")
+                    output.inputStream().use { input ->
+                        target.outputStream().use { out -> input.copyTo(out, bufferSize = 256 * 1024) }
+                    }
+                    tempTarget.delete()
+                    if (target.length() < newSize) throw Exception("覆盖写入目标文件失败")
+                    target.absolutePath
+                } else if (tempTarget.renameTo(target)) {
+                    // 替换成功，删除备份的原文件
+                    backupTarget.delete()
+                    target.absolutePath
+                } else {
+                    // 替换失败：恢复原文件，并抛出异常让任务保留原状态
+                    backupTarget.renameTo(target)
+                    tempTarget.delete()
+                    throw Exception("替换原文件失败")
+                }
+            }
+
+            // 清理临时源文件与裁剪输出（DIRECT 模式下若已重命名则文件已不在临时目录）
+            if (useSaf) sourceFile.delete()
+            if (output.exists() && output.parentFile == workDir) output.delete()
+
+            // 二次裁剪后清除旧的裁剪标记：文件内容已变化，重试下载时应重新获取原始视频
+            if (!useSaf) clearTrimMarker(File(savedPath))
+
+            // 更新任务记录：保存路径、文件大小、时长、分辨率与本次裁剪配置
+            repository.updateTaskTrimResult(
+                taskId = taskId,
+                savedPath = savedPath,
+                fileSize = newSize,
+                trimStartSeconds = startSeconds,
+                trimEndSeconds = endSeconds
+            )
+            repository.updateTaskStatus(
+                taskId, TaskStatus.COMPLETED,
+                progress = 1f,
+                message = if (endSeconds > 0) "裁剪完成（保留 $startSeconds-$endSeconds 秒）" else "裁剪完成（裁掉开头 $startSeconds 秒）",
+                fileSize = newSize,
+                duration = newDuration,
+                resolution = newResolution,
+                savedPath = savedPath
+            )
+            Log.i(taskTag, "[$taskId] 二次裁剪完成: $savedPath ($newSize bytes)")
+            // 完成后发送系统通知，便于用户切到后台时也能感知结果
+            NotificationUtil.showDownloadComplete(this, task.outputName, savedPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(taskTag, "[$taskId] 二次裁剪异常", e)
+            repository.updateTaskStatus(taskId, TaskStatus.COMPLETED, message = "裁剪失败: ${e.message}")
+        }
+    }
+
+    /**
+     * 根据文件扩展名推断 MIME 类型（用于在 SAF 目录创建文件）
+     */
+    private fun mimeTypeOf(extension: String): String = when (extension.lowercase()) {
+        "mp4" -> "video/mp4"
+        "ts" -> "video/mp2t"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "flv" -> "video/x-flv"
+        "mov" -> "video/quicktime"
+        else -> "application/octet-stream"
+    }
+
+    /**
+     * 在 SAF 目录树中按文件名查找文档（用于任务记录中的 content URI 失效时的兜底）
+     * @param outputDir SAF 树 URI 字符串
+     * @param outputName 任务输出文件名（不含扩展名）
+     */
+    private fun findSafDocument(outputDir: String, outputName: String): DocumentFile? {
+        if (!outputDir.startsWith("content://")) return null
+        return runCatching {
+            val dir = DocumentFile.fromTreeUri(this, Uri.parse(outputDir)) ?: return@runCatching null
+            // 扩展名可能有多种，逐个尝试匹配
+            val candidates = listOf("mp4", "ts", "mkv", "webm", "flv", "mov")
+            for (ext in candidates) {
+                val doc = dir.findFile("$outputName.$ext")
+                if (doc != null && doc.exists()) return@runCatching doc
+            }
+            // 前缀匹配兜底（文件名可能被系统追加了序号）
+            dir.listFiles().firstOrNull { it.isFile && it.name?.startsWith(outputName) == true }
+        }.getOrNull()
     }
 
     /**

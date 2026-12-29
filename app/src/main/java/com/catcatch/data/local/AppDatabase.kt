@@ -8,8 +8,8 @@ import androidx.room.RoomDatabase
  */
 @Database(
     entities = [TaskEntity::class, BookmarkEntity::class],
-    // v8：tasks 表新增 trimStartSeconds 字段（任务级裁剪配置）
-    version = 8,
+    // v9：tasks 表新增 trimEndSeconds 字段（任务级裁剪结束时间，支持裁剪任意时间区间）
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -2105,6 +2105,19 @@ private fun createWebView(
                 }
             }
 
+            /**
+             * 页面标题变化回调
+             * 这是系统在 document.title 变化时主动通知的最可靠时机，
+             * 可覆盖 SPA 路由切换、异步渲染后标题才更新的场景
+             */
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                // 过滤空白标题与 about:blank 等无效标题，避免覆盖已有有效标题
+                if (!title.isNullOrBlank() && !title.startsWith("about:")) {
+                    viewModel.onPageTitleChanged(title, tabId)
+                }
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
