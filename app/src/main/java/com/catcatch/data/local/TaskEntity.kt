@@ -26,5 +26,7 @@ data class TaskEntity(
     val resolution: String = "",
     val fileSize: Long = 0,
     val savedPath: String = "",  // 文件实际保存路径
-    val saveMode: Int = 0  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
+    val saveMode: Int = 0,  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
+    // 本任务单独指定的视频裁剪开头秒数：-1 表示跟随全局设置，0 表示本任务不裁剪，大于 0 表示本任务裁掉该秒数
+    val trimStartSeconds: Int = -1
 )

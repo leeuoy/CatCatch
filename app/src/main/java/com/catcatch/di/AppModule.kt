@@ -57,7 +57,18 @@ object AppModule {
             context,
             AppDatabase::class.java,
             "catcatch.db"
-        ).fallbackToDestructiveMigration().build()
+        )
+            // 从 v7 升级到 v8：tasks 表新增 trimStartSeconds 字段（任务级裁剪配置）
+            // 采用增量迁移，避免 fallbackToDestructiveMigration 清空用户已有任务记录
+            .addMigrations(object : androidx.room.migration.Migration(7, 8) {
+                override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    // 新增列并给出默认值 -1（表示跟随全局设置），保留历史任务数据
+                    db.execSQL("ALTER TABLE tasks ADD COLUMN trimStartSeconds INTEGER NOT NULL DEFAULT -1")
+                }
+            })
+            // 兜底策略：遇到未定义的迁移路径时重建表，避免应用启动崩溃
+            .fallbackToDestructiveMigration()
+            .build()
     }
 
     /**

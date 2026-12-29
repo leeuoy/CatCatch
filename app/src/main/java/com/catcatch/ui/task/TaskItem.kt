@@ -131,6 +131,22 @@ fun TaskItem(
 
                     if (!isSelectionMode) {
                         Spacer(modifier = Modifier.width(8.dp))
+                        // 任务单独指定了裁剪时长时，展示紧凑标记，便于用户确认该任务的裁剪配置
+                        if (task.trimStartSeconds > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    "裁${task.trimStartSeconds}s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         StatusChip(status = task.status)
                     }
                 }

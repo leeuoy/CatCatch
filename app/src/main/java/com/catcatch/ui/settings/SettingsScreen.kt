@@ -181,8 +181,8 @@ fun SettingsScreen(
                     // 视频裁剪起点：转码时裁掉视频开头的指定时长
                     SettingsItem(
                         icon = Icons.Default.ContentCut,
-                        title = "视频裁剪起点",
-                        subtitle = if (state.trimStartSeconds > 0) "转码时裁掉开头 ${state.trimStartSeconds} 秒" else "不裁剪，保留完整视频",
+                        title = "视频裁剪起点（全局）",
+                        subtitle = if (state.trimStartSeconds > 0) "默认裁掉开头 ${state.trimStartSeconds} 秒（任务可单独覆盖）" else "默认不裁剪（任务可单独指定）",
                         onClick = { showTrimStartDialog = true }
                     )
                 }
@@ -633,7 +633,7 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        "下载并转码时裁掉视频开头的指定秒数，保留之后的内容。设为 0 则不裁剪。\n例如填 30 表示去掉前 30 秒。",
+                        "全局默认的裁剪开头秒数：下载并转码时裁掉视频开头指定时长，保留之后的内容。设为 0 则不裁剪。\n例如填 30 表示去掉前 30 秒。\n主页与嗅探弹窗中可单独指定，单独指定的值优先于此处设置。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

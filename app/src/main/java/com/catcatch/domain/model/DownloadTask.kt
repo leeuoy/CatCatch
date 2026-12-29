@@ -3,6 +3,11 @@ package com.catcatch.domain.model
 import androidx.compose.runtime.Stable
 
 /**
+ * 任务裁剪配置的哨兵值：表示该任务未单独指定裁剪时长，实际生效值取全局设置
+ */
+const val TRIM_FOLLOW_GLOBAL: Int = -1
+
+/**
  * 下载任务数据模型
  */
 @Stable
@@ -25,7 +30,9 @@ data class DownloadTask(
     val duration: Double = 0.0,
     val resolution: String = "",
     val savedPath: String = "",  // 文件实际保存路径
-    val saveMode: Int = 0  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
+    val saveMode: Int = 0,  // 保存模式: 0=DIRECT(物理路径), 1=SAF(内容URI)
+    // 本任务单独指定的裁剪开头秒数：-1 表示跟随全局设置，0 表示本任务不裁剪，大于 0 表示本任务裁掉该秒数
+    val trimStartSeconds: Int = TRIM_FOLLOW_GLOBAL
 ) {
     /**
      * 显示的文件名（带后缀）

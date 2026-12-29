@@ -63,6 +63,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
@@ -604,10 +605,13 @@ fun BrowserScreen(
                         links = state.activeTabSniffedLinks,
                         sniffMode = state.sniffMode,
                         isSniffing = state.isSniffing,
+                        trimStartSeconds = state.sniffTrimStartSeconds,
+                        globalTrimStartSeconds = state.globalTrimStartSeconds,
                         onSelectVariant = { url, index -> viewModel.selectVariant(url, index) },
                         onAddTask = { link -> viewModel.addTask(link) },
                         onRemoveLink = { url -> viewModel.removeSniffedLink(url) },
                         onSniffModeChange = { mode -> viewModel.setSniffMode(mode) },
+                        onTrimStartChange = { seconds -> viewModel.setSniffTrimStartSeconds(seconds) },
                         onReSniff = { viewModel.reSniff() },
                         onStopSniffing = { viewModel.stopSniffing() },
                         onSaveAsDomainDefault = { mode -> viewModel.setSniffMode(mode, persistForDomain = true) }
@@ -1530,15 +1534,20 @@ private fun SnifferPanelContent(
     links: List<com.catcatch.ui.browser.model.SniffedLink>,
     sniffMode: SniffMode,
     isSniffing: Boolean,
+    trimStartSeconds: Int,
+    globalTrimStartSeconds: Int,
     onSelectVariant: (String, Int) -> Unit,
     onAddTask: (com.catcatch.ui.browser.model.SniffedLink) -> Unit,
     onRemoveLink: (String) -> Unit,
     onSniffModeChange: (SniffMode) -> Unit,
+    onTrimStartChange: (Int) -> Unit,
     onReSniff: () -> Unit,
     onStopSniffing: () -> Unit,
     onSaveAsDomainDefault: (SniffMode) -> Unit
 ) {
     var modeDropdownExpanded by remember { mutableStateOf(false) }
+    // 裁剪起点输入对话框的显隐状态
+    var showTrimDialog by remember { mutableStateOf(false) }
 
     Column {
         // 嗅探模式切换 + 重新嗅探按钮
@@ -1614,6 +1623,95 @@ private fun SnifferPanelContent(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("保存为站点默认", style = MaterialTheme.typography.bodySmall)
             }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // 视频裁剪起点设置：对本弹窗内添加的所有任务生效，默认跟随全局设置
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                .clickable { showTrimDialog = true }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.ContentCut,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    "裁剪开头",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            // 显示当前生效描述：跟随全局 / 不裁剪 / 裁掉 N 秒
+            Text(
+                text = when {
+                    trimStartSeconds == com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL ->
+                        if (globalTrimStartSeconds > 0) "跟随全局 (${globalTrimStartSeconds}秒)" else "跟随全局 (不裁剪)"
+                    trimStartSeconds == 0 -> "不裁剪"
+                    else -> "裁掉 ${trimStartSeconds}秒"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        // 裁剪起点输入对话框
+        if (showTrimDialog) {
+            // 输入框初始值：跟随全局时显示全局值，否则显示当前设定值
+            var inputText by remember {
+                mutableStateOf(
+                    if (trimStartSeconds == com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL) globalTrimStartSeconds.toString()
+                    else trimStartSeconds.toString()
+                )
+            }
+            AlertDialog(
+                onDismissRequest = { showTrimDialog = false },
+                title = { Text("视频裁剪起点") },
+                text = {
+                    Column {
+                        Text(
+                            "本次嗅探添加的所有视频都会应用该设置，裁掉视频开头的指定秒数。\n填 0 表示不裁剪，最长 86400 秒。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it.filter { ch -> ch.isDigit() }.take(6) },
+                            label = { Text("裁剪开头秒数") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val seconds = inputText.toIntOrNull()?.coerceIn(0, 86400) ?: 0
+                        onTrimStartChange(seconds)
+                        showTrimDialog = false
+                    }) { Text("确定") }
+                },
+                dismissButton = {
+                    Row {
+                        // 恢复为跟随全局设置
+                        TextButton(onClick = {
+                            onTrimStartChange(com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL)
+                            showTrimDialog = false
+                        }) { Text("跟随全局") }
+                        TextButton(onClick = { showTrimDialog = false }) { Text("取消") }
+                    }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))

@@ -163,6 +163,41 @@ class FFmpegConverter {
     }
 
     /**
+     * 裁剪已有视频文件的开头（用于直链 MP4/FLV/WebM 等已封装好的文件）
+     * 采用输入侧 -ss 配合 -c copy，不重新编码，速度快且画质无损
+     * @param inputFile 原始视频文件
+     * @param outputFile 裁剪后的输出文件
+     * @param trimStartSeconds 裁掉视频开头的秒数（小于等于 0 时直接返回原文件）
+     * @return 成功返回裁剪后的文件，失败抛出异常（调用方降级为不裁剪）
+     */
+    suspend fun trimVideoHead(
+        inputFile: File,
+        outputFile: File,
+        trimStartSeconds: Int
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            // 无需裁剪时直接返回原文件，避免无意义的复制开销
+            if (trimStartSeconds <= 0) return@runCatching inputFile
+            if (!inputFile.exists() || inputFile.length() <= 0) throw Exception("输入文件不存在或为空")
+            if (!isFFmpegKitAvailable()) throw Exception("FFmpeg-kit 不可用，无法裁剪")
+
+            if (outputFile.exists()) outputFile.delete()
+            Log.i(TAG, "开始裁剪直链视频: ${inputFile.name}, 裁掉开头 ${trimStartSeconds}s")
+
+            // 输入侧 -ss 快速定位，-c copy 直接复制音视频流实现无损裁剪
+            val cmd = "-y -ss $trimStartSeconds -i \"" + inputFile.absolutePath + "\" -c copy -movflags +faststart \"" + outputFile.absolutePath + "\""
+            val session = FFmpegKit.execute(cmd)
+            if (!ReturnCode.isSuccess(session.returnCode)) {
+                throw Exception("裁剪失败: " + session.returnCode)
+            }
+            if (!outputFile.exists() || outputFile.length() < 1024) throw Exception("裁剪输出文件无效")
+
+            Log.i(TAG, "直链视频裁剪完成: " + outputFile.length() + " bytes")
+            outputFile
+        }
+    }
+
+    /**
      * 自动模式: 系统原生 → FFmpeg-kit
      * @param trimStartSeconds 裁掉视频开头的秒数（0 表示不裁剪）
      */
@@ -172,6 +207,16 @@ class FFmpegConverter {
         externalFilesDir: File?,
         trimStartSeconds: Int = 0
     ) {
+        // 有裁剪需求且 FFmpeg-kit 可用时优先使用 FFmpeg-kit：
+        // 其输入侧 -ss 定位更精确，而系统原生方案只能定位到最近的关键帧，裁剪点会有偏差
+        if (trimStartSeconds > 0 && isFFmpegKitAvailable()) {
+            Log.i(TAG, "存在裁剪需求，优先使用 FFmpeg-kit 精确裁剪")
+            val ffmpegResult = runCatching { convertWithFFmpegKit(inputTsFile, outputMp4File, trimStartSeconds) }
+            if (ffmpegResult.isSuccess) return
+            Log.w(TAG, "FFmpeg-kit 裁剪转码失败: ${ffmpegResult.exceptionOrNull()?.message}，降级系统原生方案")
+            if (outputMp4File.exists()) outputMp4File.delete()
+        }
+
         // 方案 1: 系统原生（MediaExtractor + 手写 muxer）
         val nativeStart = System.currentTimeMillis()
         val nativeResult = runCatching {

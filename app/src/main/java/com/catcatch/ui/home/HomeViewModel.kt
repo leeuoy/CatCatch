@@ -29,7 +29,9 @@ import javax.inject.Inject
 data class InputState(
     val url: String = "",
     val fileName: String = "",
-    val headers: String = ""
+    val headers: String = "",
+    // 本任务单独指定的裁剪开头秒数输入（空字符串表示跟随全局设置）
+    val trimStartSeconds: String = ""
 )
 
 /**
@@ -65,7 +67,9 @@ class HomeViewModel @Inject constructor(
         InputState(
             url = savedStateHandle["url"] ?: "",
             fileName = savedStateHandle["fileName"] ?: "",
-            headers = savedStateHandle["headers"] ?: ""
+            headers = savedStateHandle["headers"] ?: "",
+            // 恢复上次输入的单任务裁剪时长，空字符串表示跟随全局设置
+            trimStartSeconds = savedStateHandle["trimStartSeconds"] ?: ""
         )
     )
     val inputState: StateFlow<InputState> = _inputState.asStateFlow()
@@ -114,6 +118,16 @@ class HomeViewModel @Inject constructor(
     val uiEventState: StateFlow<UiEventState> = _uiEventState.asStateFlow()
 
     /**
+     * 全局裁剪设置值：用于主页提示"留空则跟随全局（N 秒）"
+     */
+    val globalTrimStartSeconds: StateFlow<Int> = settingsRepository.trimStartSeconds
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0
+        )
+
+    /**
      * 更新 URL 输入
      */
     fun onUrlChange(url: String) {
@@ -159,6 +173,15 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
+     * 更新单任务裁剪开头秒数输入（仅保留数字字符，空字符串表示跟随全局设置）
+     */
+    fun onTrimStartChange(value: String) {
+        val digits = value.filter { it.isDigit() }.take(6)
+        _inputState.update { it.copy(trimStartSeconds = digits) }
+        savedStateHandle["trimStartSeconds"] = digits
+    }
+
+    /**
      * 添加任务
      */
     fun addTask() {
@@ -185,13 +208,20 @@ class HomeViewModel @Inject constructor(
                 val (saveMode, effectiveOutputDir) = getSaveModeAndDir()
                 val fileName = getUniqueFileName(baseFileName, effectiveOutputDir)
                 val headers = parseHeaders(state.headers)
+                // 解析单任务裁剪时长：输入为空表示跟随全局设置(-1)，否则按输入秒数裁剪
+                val taskTrimStart = state.trimStartSeconds.trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.toIntOrNull()
+                    ?.coerceIn(0, 86400)
+                    ?: com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL
 
                 val taskId = repository.addTask(
                     url = url,
                     outputName = fileName,
                     outputDir = effectiveOutputDir,
                     headers = headers,
-                    saveMode = saveMode
+                    saveMode = saveMode,
+                    trimStartSeconds = taskTrimStart
                 )
 
                 DownloadService.start(context, taskId)
@@ -337,7 +367,9 @@ class HomeViewModel @Inject constructor(
                     outputName = fileName,
                     outputDir = effectiveOutputDir,
                     headers = headers,
-                    saveMode = saveMode
+                    saveMode = saveMode,
+                    // 静默添加无表单输入，裁剪时长跟随全局设置
+                    trimStartSeconds = com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL
                 )
 
                 DownloadService.start(context, taskId)

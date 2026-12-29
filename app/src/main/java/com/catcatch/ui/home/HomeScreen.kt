@@ -51,6 +51,8 @@ fun HomeScreen(
 ) {
     val inputState by viewModel.inputState.collectAsState()
     val uiEvent by viewModel.uiEventState.collectAsState()
+    // 全局裁剪设置值，用于主页输入框提示"留空跟随全局"
+    val globalTrimStart by viewModel.globalTrimStartSeconds.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     // 错误消息
@@ -95,10 +97,13 @@ fun HomeScreen(
                     url = inputState.url,
                     fileName = inputState.fileName,
                     headers = inputState.headers,
+                    trimStartSeconds = inputState.trimStartSeconds,
+                    globalTrimStartSeconds = globalTrimStart,
                     isAdding = uiEvent.isAdding,
                     onUrlChange = viewModel::onUrlChange,
                     onFileNameChange = viewModel::onFileNameChange,
                     onHeadersChange = viewModel::onHeadersChange,
+                    onTrimStartChange = viewModel::onTrimStartChange,
                     onAddTask = viewModel::addTask,
                     onSmartPaste = viewModel::smartPaste
                 )
@@ -122,10 +127,13 @@ private fun AddTaskCard(
     url: String,
     fileName: String,
     headers: String,
+    trimStartSeconds: String,
+    globalTrimStartSeconds: Int,
     isAdding: Boolean,
     onUrlChange: (String) -> Unit,
     onFileNameChange: (String) -> Unit,
     onHeadersChange: (String) -> Unit,
+    onTrimStartChange: (String) -> Unit,
     onAddTask: () -> Unit,
     onSmartPaste: (String) -> Unit
 ) {
@@ -214,6 +222,31 @@ private fun AddTaskCard(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        // 视频裁剪起点：留空则跟随全局设置
+                        OutlinedTextField(
+                            value = trimStartSeconds,
+                            onValueChange = onTrimStartChange,
+                            label = { Text("裁剪开头秒数（可选）") },
+                            placeholder = {
+                                Text(if (globalTrimStartSeconds > 0) "跟随全局 ${globalTrimStartSeconds} 秒" else "跟随全局（不裁剪）")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            enabled = !isAdding,
+                            shape = inputShape,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
+                            supportingText = {
+                                Text(
+                                    "留空则使用设置页的全局裁剪值；填 0 表示本次不裁剪",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
                         OutlinedTextField(
                             value = headers,
                             onValueChange = onHeadersChange,
@@ -239,6 +272,31 @@ private fun AddTaskCard(
                         singleLine = true,
                         enabled = !isAdding,
                         shape = inputShape
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 视频裁剪起点：留空则跟随全局设置
+                    OutlinedTextField(
+                        value = trimStartSeconds,
+                        onValueChange = onTrimStartChange,
+                        label = { Text("裁剪开头秒数（可选）") },
+                        placeholder = {
+                            Text(if (globalTrimStartSeconds > 0) "跟随全局 ${globalTrimStartSeconds} 秒" else "跟随全局（不裁剪）")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        enabled = !isAdding,
+                        shape = inputShape,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        ),
+                        supportingText = {
+                            Text(
+                                "留空则使用设置页的全局裁剪值；填 0 表示本次不裁剪",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))

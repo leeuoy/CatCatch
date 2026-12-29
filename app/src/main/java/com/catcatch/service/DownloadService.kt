@@ -418,8 +418,8 @@ class DownloadService : Service() {
 
             // 启动后台转码（不阻塞任务队列）
             val transcodeMode = settingsRepository.transcodeMode.first()
-            // 读取全局裁剪配置：转码时裁掉视频开头的指定秒数（0 表示不裁剪）
-            val trimStartSeconds = settingsRepository.trimStartSeconds.first()
+            // 解析本任务实际生效的裁剪时长：任务单独指定优先，未指定时回退全局设置
+            val trimStartSeconds = resolveTrimStartSeconds(task)
             if (ffmpegConverter.isAvailable(transcodeMode)) {
                 val transcodeJob = serviceScope.launch {
                     transcodeAndSave(taskId, task.outputName, mergedFile, downloadDir, useSaf, safUriString, transcodeMode, mergedSize, videoInfo, isPartial, segments.size, downloaded, trimStartSeconds)
@@ -466,6 +466,8 @@ class DownloadService : Service() {
         val taskTag = "DownloadService"
         val useSaf = task.saveMode == 1
         val safUriString = if (useSaf) task.outputDir else null
+        // 解析本任务实际生效的裁剪时长：任务单独指定优先，未指定时回退全局设置
+        val trimStartSeconds = resolveTrimStartSeconds(task)
 
         val outputFile = if (useSaf) {
             val transcodeDir = getExternalFilesDir("transcode")
@@ -478,20 +480,35 @@ class DownloadService : Service() {
             File(dir, task.outputName)
         }
 
-        // 断点续传：已有非空文件直接视为完成
+        // 断点续传：已有非空文件且裁剪配置与当前一致时直接视为完成
         if (outputFile.exists() && outputFile.length() > 0) {
-            Log.i(taskTag, "[$taskId] 直链文件已存在，跳过下载: ${outputFile.absolutePath}")
-            val savedPath = if (useSaf) {
-                copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+            // appliedTrim 为该文件已应用的裁剪秒数（-1 表示从未裁剪过）
+            val appliedTrim = readTrimMarker(outputFile)
+            // 判定能否复用：期望裁剪值与已应用值必须完全一致
+            // 覆盖四种情况：①当前需裁剪且已裁同样时长 → 复用
+            //            ②当前需裁剪但标记不同（含从未裁剪）→ 必须重下，避免漏裁或二次裁剪
+            //            ③当前不需裁剪且文件从未裁剪 → 复用
+            //            ④当前不需裁剪但文件已被裁剪过 → 必须重下，否则用户拿到的是被裁过的视频
+            val expectedTrim = trimStartSeconds.coerceAtLeast(0)
+            val effectiveApplied = if (appliedTrim > 0) appliedTrim else 0
+            if (effectiveApplied != expectedTrim) {
+                Log.i(taskTag, "[$taskId] 已有文件裁剪状态不匹配(已应用=$effectiveApplied, 期望=$expectedTrim)，重新下载")
+                outputFile.delete()
+                clearTrimMarker(outputFile)
             } else {
-                outputFile.absolutePath
+                Log.i(taskTag, "[$taskId] 直链文件已存在，跳过下载: ${outputFile.absolutePath}")
+                val savedPath = if (useSaf) {
+                    copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+                } else {
+                    outputFile.absolutePath
+                }
+                repository.updateTaskStatus(
+                    taskId, TaskStatus.COMPLETED,
+                    progress = 1f, downloaded = 1, total = 1,
+                    message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+                )
+                return
             }
-            repository.updateTaskStatus(
-                taskId, TaskStatus.COMPLETED,
-                progress = 1f, downloaded = 1, total = 1,
-                message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
-            )
-            return
         }
 
         Log.i(taskTag, "[$taskId] 直链下载: ${task.url}")
@@ -529,17 +546,123 @@ class DownloadService : Service() {
             }
         }
 
+        // 下载完成后按配置裁剪视频开头，再保存到目标目录
+        val finalFile = applyDirectFileTrim(outputFile, task.outputName, trimStartSeconds)
         val savedPath = if (useSaf) {
-            copyAndCleanup(outputFile, task.outputName, safUriString!!, outputFile.parentFile!!)
+            copyAndCleanup(finalFile, task.outputName, safUriString!!, finalFile.parentFile!!)
         } else {
-            outputFile.absolutePath
+            finalFile.absolutePath
         }
         repository.updateTaskStatus(
             taskId, TaskStatus.COMPLETED,
             progress = 1f, downloaded = 1, total = 1,
-            message = "下载完成", fileSize = outputFile.length(), savedPath = savedPath
+            message = "下载完成", fileSize = finalFile.length(), savedPath = savedPath
         )
         Log.i(taskTag, "[$taskId] 直链下载完成: $savedPath")
+    }
+
+    /**
+     * 解析任务实际生效的裁剪开头秒数
+     * 优先级：任务单独指定值 > 全局设置
+     * @param task 待处理任务
+     * @return 实际要裁掉的秒数（0 表示不裁剪）
+     */
+    private suspend fun resolveTrimStartSeconds(
+        task: com.catcatch.domain.model.DownloadTask
+    ): Int {
+        // 任务单独指定了裁剪时长（含显式 0 表示本任务不裁剪），直接采用
+        if (task.trimStartSeconds != com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL) {
+            return task.trimStartSeconds.coerceAtLeast(0)
+        }
+        // 未单独指定时回退到全局设置
+        return settingsRepository.trimStartSeconds.first()
+    }
+
+    /**
+     * 对直链下载的视频文件应用开头裁剪
+     * 裁剪成功时删除原始文件并返回裁剪结果；裁剪失败或无裁剪需求时返回原文件，保证内容不丢失
+     * @param sourceFile 已下载完成的原始视频文件
+     * @param outputName 任务输出文件名（用于构造裁剪临时文件名）
+     * @param trimStartSeconds 裁掉开头的秒数（0 表示不裁剪）
+     * @return 最终应保存的视频文件
+     */
+    private suspend fun applyDirectFileTrim(
+        sourceFile: File,
+        outputName: String,
+        trimStartSeconds: Int
+    ): File {
+        // 无裁剪需求直接返回原文件
+        if (trimStartSeconds <= 0) return sourceFile
+
+        val taskTag = "DownloadService"
+        // 裁剪输出必须保留原扩展名，否则 FFmpeg 无法从扩展名推断容器格式
+        val ext = sourceFile.name.substringAfterLast('.', "")
+        val suffix = if (ext.isNotEmpty()) ".$ext" else ".mp4"
+        val trimmedFile = File(sourceFile.parentFile, "trimmed_${System.currentTimeMillis()}$suffix")
+        val result = ffmpegConverter.trimVideoHead(sourceFile, trimmedFile, trimStartSeconds)
+        return if (result.isSuccess) {
+            val out = result.getOrThrow()
+            // 删除原始未裁剪文件，仅保留裁剪结果
+            if (out != sourceFile && sourceFile.exists()) sourceFile.delete()
+            Log.i(taskTag, "直链视频裁剪成功: ${out.name} (${out.length()} bytes)")
+            // 重命名回原文件名，保证最终文件命名一致
+            val renamed = File(sourceFile.parentFile, outputName)
+            if (out.absolutePath != renamed.absolutePath) {
+                if (renamed.exists()) renamed.delete()
+                out.renameTo(renamed)
+            }
+            // 记录本次已应用的裁剪时长，防止后续重试对同一文件重复裁剪
+            writeTrimMarker(renamed, trimStartSeconds)
+            renamed
+        } else {
+            Log.w(taskTag, "直链视频裁剪失败，保留原文件: ${result.exceptionOrNull()?.message}")
+            if (trimmedFile.exists()) trimmedFile.delete()
+            sourceFile
+        }
+    }
+
+    /**
+     * 获取裁剪标记文件路径
+     * 标记存放在应用私有缓存目录（以视频绝对路径的哈希为文件名），避免污染用户下载目录
+     * @param videoFile 视频文件
+     * @return 标记文件
+     */
+    private fun trimMarkerFile(videoFile: File): File {
+        // 使用 SHA-256 摘要作为键，保证不同文件不会互相覆盖
+        val key = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(videoFile.absolutePath.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val dir = File(cacheDir, "trim_markers")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "$key.txt")
+    }
+
+    /**
+     * 读取视频文件已应用的裁剪时长
+     * @param videoFile 视频文件
+     * @return 已应用的裁剪秒数；无标记时返回 -1（表示尚未裁剪过）
+     */
+    private fun readTrimMarker(videoFile: File): Int {
+        val marker = trimMarkerFile(videoFile)
+        if (!marker.exists()) return -1
+        return runCatching { marker.readText().trim().toInt() }.getOrDefault(-1)
+    }
+
+    /**
+     * 写入裁剪标记，记录视频文件已应用的裁剪时长
+     * @param videoFile 视频文件
+     * @param trimStartSeconds 已应用的裁剪秒数
+     */
+    private fun writeTrimMarker(videoFile: File, trimStartSeconds: Int) {
+        runCatching { trimMarkerFile(videoFile).writeText(trimStartSeconds.toString()) }
+    }
+
+    /**
+     * 清除视频文件的裁剪标记
+     * @param videoFile 视频文件
+     */
+    private fun clearTrimMarker(videoFile: File) {
+        runCatching { trimMarkerFile(videoFile).delete() }
     }
 
     /**

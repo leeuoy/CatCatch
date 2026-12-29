@@ -76,7 +76,11 @@ data class BrowserState(
     val logs: List<String> = emptyList(),
     val success: String? = null,
     val error: String? = null,
-    val linkContextMenuUrl: String? = null
+    val linkContextMenuUrl: String? = null,
+    // 嗅探弹窗中临时指定的裁剪开头秒数：-1 表示跟随全局设置，0 表示不裁剪，大于 0 表示裁掉该秒数
+    val sniffTrimStartSeconds: Int = com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL,
+    // 全局裁剪设置值，用于弹窗中展示"跟随全局（N 秒）"提示
+    val globalTrimStartSeconds: Int = 0
 ) {
     val activeTab: Tab?
         get() = tabs.find { it.id == activeTabId }
@@ -216,6 +220,12 @@ class BrowserViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.nameByPageTitle.collect { enabled ->
                 nameByPageTitle = enabled
+            }
+        }
+        // 订阅全局裁剪设置，供嗅探弹窗展示"跟随全局"的实际生效值
+        viewModelScope.launch {
+            settingsRepository.trimStartSeconds.collect { seconds ->
+                _state.update { it.copy(globalTrimStartSeconds = seconds) }
             }
         }
         // 恢复标签页
@@ -842,7 +852,9 @@ class BrowserViewModel @Inject constructor(
                     outputName = fileName,
                     outputDir = effectiveOutputDir,
                     headers = enrichedHeaders,
-                    saveMode = saveMode
+                    saveMode = saveMode,
+                    // 传递嗅探弹窗中指定的裁剪时长，-1 表示跟随全局设置
+                    trimStartSeconds = _state.value.sniffTrimStartSeconds
                 )
 
                 DownloadService.start(context, taskId)
@@ -874,7 +886,9 @@ class BrowserViewModel @Inject constructor(
                         outputName = fileName,
                         outputDir = effectiveOutputDir,
                         headers = headers,
-                        saveMode = saveMode
+                        saveMode = saveMode,
+                        // 传递嗅探弹窗中指定的裁剪时长，-1 表示跟随全局设置
+                        trimStartSeconds = _state.value.sniffTrimStartSeconds
                     )
 
                     DownloadService.start(context, taskId)
@@ -899,6 +913,14 @@ class BrowserViewModel @Inject constructor(
 
     fun closeSnifferPanel() {
         _state.update { it.copy(isSnifferPanelOpen = false) }
+    }
+
+    /**
+     * 更新嗅探弹窗中指定的裁剪开头秒数
+     * @param seconds -1 表示跟随全局设置，0 表示不裁剪，大于 0 表示裁掉该秒数
+     */
+    fun setSniffTrimStartSeconds(seconds: Int) {
+        _state.update { it.copy(sniffTrimStartSeconds = if (seconds < 0) com.catcatch.domain.model.TRIM_FOLLOW_GLOBAL else seconds) }
     }
 
     fun setSniffMode(mode: SniffMode, persistForDomain: Boolean = false) {
@@ -1085,7 +1107,9 @@ class BrowserViewModel @Inject constructor(
                         outputName = fileName,
                         outputDir = effectiveOutputDir,
                         headers = enrichedHeaders,
-                        saveMode = saveMode
+                        saveMode = saveMode,
+                        // 全部添加时同样应用弹窗中指定的裁剪时长
+                        trimStartSeconds = _state.value.sniffTrimStartSeconds
                     )
                     DownloadService.start(context, taskId)
                     addedCount++
