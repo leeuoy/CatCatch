@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CatCatch" parent="android:Theme.Material.Light.NoActionBar" />
+    <!--
+      应用基础主题：Activity 启动到 Compose 首帧渲染之间由系统窗口绘制背景，
+      这里直接指定深色背景色（与 Compose 深色主题 BackgroundDark #0B1120 一致），
+      避免默认深色风格下冷启动出现白色闪屏。
+    -->
+    <style name="Theme.CatCatch" parent="android:Theme.Material.NoActionBar">
+        <!-- 窗口背景色：深色主题的底色 -->
+        <item name="android:windowBackground">#FF0B1120</item>
+        <!-- 状态栏与导航栏透明，交给 Compose 的 edge-to-edge 处理 -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

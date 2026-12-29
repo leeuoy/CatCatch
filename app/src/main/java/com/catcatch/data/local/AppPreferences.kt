@@ -23,13 +23,15 @@ object AppPreferences {
     val SNIFF_TIMEOUT = intPreferencesKey("sniff_timeout")  // 嗅探超时（秒）
     val NAME_BY_PAGE_TITLE = booleanPreferencesKey("name_by_page_title")  // 是否按页面标题命名文件
     val TRIM_START_SECONDS = intPreferencesKey("trim_start_seconds")  // 转码时裁掉视频开头的秒数
+    val DELETE_FILE_ON_REMOVE = booleanPreferencesKey("delete_file_on_remove")  // 删除任务时是否同时物理删除磁盘文件
 
     // 默认值
     const val DEFAULT_DOWNLOAD_DIR = "/storage/emulated/0/Download/CatCatch"
     const val DEFAULT_USE_DIR_PICKER = true
     const val DEFAULT_MAX_CONCURRENT_TASKS = 3
     const val DEFAULT_MAX_CONCURRENT_SEGMENTS = 8
-    const val DEFAULT_DARK_MODE = 0
+    // 默认使用深色主题（用户明确要求默认黑色风格，浅色风格仍可在设置中切换）
+    const val DEFAULT_DARK_MODE = 2
     const val DEFAULT_TRANSCODE_MODE = 1
     const val DEFAULT_SILENT_MODE = false
     const val DEFAULT_BROWSER_SSL_STRICT = false  // 默认忽略证书错误
@@ -38,4 +40,6 @@ object AppPreferences {
     const val DEFAULT_SNIFF_TIMEOUT = 30  // 默认嗅探超时（秒）
     const val DEFAULT_NAME_BY_PAGE_TITLE = true  // 默认按页面标题命名（更友好）
     const val DEFAULT_TRIM_START_SECONDS = 0  // 默认不裁剪（保留完整视频）
+    // 默认开启：删除任务时同时从磁盘物理删除视频文件（用户明确要求删除要真实落地）
+    const val DEFAULT_DELETE_FILE_ON_REMOVE = true
 }

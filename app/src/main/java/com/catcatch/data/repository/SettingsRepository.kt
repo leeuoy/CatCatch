@@ -79,6 +79,14 @@ class SettingsRepository(
         it[AppPreferences.TRIM_START_SECONDS] ?: AppPreferences.DEFAULT_TRIM_START_SECONDS
     }
 
+    /**
+     * 删除任务时是否同时从磁盘物理删除视频文件
+     * true = 连文件一起删除；false = 仅移除列表记录，文件保留在下载目录
+     */
+    val deleteFileOnRemove: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.DELETE_FILE_ON_REMOVE] ?: AppPreferences.DEFAULT_DELETE_FILE_ON_REMOVE
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -155,5 +163,13 @@ class SettingsRepository(
      */
     suspend fun setTrimStartSeconds(value: Int) {
         dataStore.edit { it[AppPreferences.TRIM_START_SECONDS] = value }
+    }
+
+    /**
+     * 设置删除任务时是否同时物理删除磁盘文件
+     * @param value true 表示删除任务时连文件一起删除，false 表示只移除列表记录
+     */
+    suspend fun setDeleteFileOnRemove(value: Boolean) {
+        dataStore.edit { it[AppPreferences.DELETE_FILE_ON_REMOVE] = value }
     }
 }

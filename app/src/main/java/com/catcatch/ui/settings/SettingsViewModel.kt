@@ -40,6 +40,8 @@ data class SettingsState(
     val nameByPageTitle: Boolean = AppPreferences.DEFAULT_NAME_BY_PAGE_TITLE,
     // 转码时裁掉视频开头的秒数（0 表示不裁剪）
     val trimStartSeconds: Int = AppPreferences.DEFAULT_TRIM_START_SECONDS,
+    // 删除任务时是否同时物理删除磁盘文件（默认开启，删除任务即删除文件）
+    val deleteFileOnRemove: Boolean = AppPreferences.DEFAULT_DELETE_FILE_ON_REMOVE,
     val cacheSize: Long = 0,
     val browserCacheSize: Long = 0,
     val downloadCacheSize: Long = 0,
@@ -97,9 +99,10 @@ class SettingsViewModel @Inject constructor(
                     settingsRepository.adBlockEnabled,
                     settingsRepository.sniffTimeout,
                     settingsRepository.nameByPageTitle,
-                    settingsRepository.trimStartSeconds
-                ) { adBlock, timeout, nameByTitle, trimSeconds ->
-                    arrayOf(adBlock, timeout, nameByTitle, trimSeconds)
+                    settingsRepository.trimStartSeconds,
+                    settingsRepository.deleteFileOnRemove
+                ) { adBlock, timeout, nameByTitle, trimSeconds, deleteFile ->
+                    arrayOf(adBlock, timeout, nameByTitle, trimSeconds, deleteFile)
                 }
             ) { firstTwo, third ->
                 SettingsState(
@@ -116,7 +119,9 @@ class SettingsViewModel @Inject constructor(
                     adBlockEnabled = third[0] as Boolean,
                     sniffTimeout = third[1] as Int,
                     nameByPageTitle = third[2] as Boolean,
-                    trimStartSeconds = third[3] as Int
+                    trimStartSeconds = third[3] as Int,
+                    // 删除任务时是否物理删除文件
+                    deleteFileOnRemove = third[4] as Boolean
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -133,7 +138,8 @@ class SettingsViewModel @Inject constructor(
                     adBlockEnabled = newState.adBlockEnabled,
                     sniffTimeout = newState.sniffTimeout,
                     nameByPageTitle = newState.nameByPageTitle,
-                    trimStartSeconds = newState.trimStartSeconds
+                    trimStartSeconds = newState.trimStartSeconds,
+                    deleteFileOnRemove = newState.deleteFileOnRemove
                 ) }
             }
         }
@@ -215,6 +221,14 @@ class SettingsViewModel @Inject constructor(
      */
     fun updateTrimStartSeconds(value: Int) {
         viewModelScope.launch { settingsRepository.setTrimStartSeconds(value.coerceIn(0, 86400)) }
+    }
+
+    /**
+     * 更新「删除任务时同时删除文件」开关
+     * 开启后删除任务会从磁盘物理删除视频文件，关闭则仅移除列表记录
+     */
+    fun updateDeleteFileOnRemove(value: Boolean) {
+        viewModelScope.launch { settingsRepository.setDeleteFileOnRemove(value) }
     }
 
     fun loadCacheSize() {

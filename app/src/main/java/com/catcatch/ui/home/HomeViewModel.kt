@@ -8,7 +8,9 @@ import com.catcatch.CatCatchApp
 import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.domain.model.DownloadTask
+import com.catcatch.domain.model.TaskStatus
 import com.catcatch.service.DownloadService
+import com.catcatch.util.TaskFileOps
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,6 +130,17 @@ class HomeViewModel @Inject constructor(
         )
 
     /**
+     * 「删除任务时删除文件」开关状态
+     * 下载列表的删除确认弹窗需要据此提示用户是否会连带删除磁盘文件
+     */
+    val deleteFileOnRemove: StateFlow<Boolean> = settingsRepository.deleteFileOnRemove
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = true
+        )
+
+    /**
      * 更新 URL 输入
      */
     fun onUrlChange(url: String) {
@@ -243,19 +256,99 @@ class HomeViewModel @Inject constructor(
 
     /**
      * 删除任务
+     * 依据设置项「删除任务时删除文件」决定是否同时从磁盘物理删除视频文件：
+     * - 开启：先删除磁盘文件，再移除任务记录（文件本就不存在也视为成功）
+     * - 关闭：仅移除列表记录，磁盘文件保留在下载目录
+     * 物理删除失败不会阻塞记录删除，避免留下无法清理的残留任务
      */
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
+            // 读取当前开关状态，决定本次删除是否需要操作磁盘文件
+            val deleteFile = settingsRepository.deleteFileOnRemove.first()
+            val task = repository.getTaskById(taskId)
+            var fileError: String? = null
+
+            // 仅已完成的任务才有实际视频文件，其他状态直接删记录
+            if (deleteFile && task != null && task.status == TaskStatus.COMPLETED) {
+                val result = TaskFileOps.deleteTaskFile(context, task)
+                if (result.isFailure) {
+                    fileError = result.exceptionOrNull()?.message ?: "未知错误"
+                    android.util.Log.w("HomeViewModel", "[$taskId] 物理删除文件失败: $fileError")
+                }
+            }
+
+            // 无论文件是否删除成功，都要移除任务记录
             repository.deleteTask(taskId)
+
+            // 文件删除失败时明确提示用户，避免误以为已彻底清理
+            if (fileError != null) {
+                _uiEventState.update { it.copy(error = "任务已移除，但文件删除失败: $fileError") }
+            }
         }
     }
 
     /**
-     * 清除已完成任务
+     * 重命名已完成任务的视频文件
+     * 文件改名成功后同步更新任务记录的名称与保存路径，保持记录与磁盘一致
+     * @param taskId 目标任务 ID
+     * @param newName 用户输入的新文件名（不含扩展名）
+     */
+    fun renameCompletedTask(taskId: Long, newName: String) {
+        viewModelScope.launch {
+            val task = repository.getTaskById(taskId)
+            if (task == null) {
+                _uiEventState.update { it.copy(error = "任务不存在") }
+                return@launch
+            }
+            if (task.status != TaskStatus.COMPLETED) {
+                _uiEventState.update { it.copy(error = "仅已完成的任务支持重命名") }
+                return@launch
+            }
+            // 输入清洗后为空说明用户只输入了非法字符
+            if (TaskFileOps.sanitizeBaseName(newName).isEmpty()) {
+                _uiEventState.update { it.copy(error = "文件名不能为空或只包含非法字符") }
+                return@launch
+            }
+
+            val result = TaskFileOps.renameTaskFile(context, task, newName)
+            result.fold(
+                onSuccess = { renamed ->
+                    // 写回新的文件名与路径，使后续播放、打开目录、裁剪都能定位到新文件
+                    repository.updateTaskName(taskId, renamed.outputName, renamed.savedPath)
+                    _uiEventState.update { it.copy(success = "已重命名为 ${renamed.outputName}") }
+                },
+                onFailure = { e ->
+                    _uiEventState.update {
+                        it.copy(error = "重命名失败: ${e.message ?: "未知错误"}")
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * 清除已完成/失败/取消的任务
+     * 若开启「删除任务时删除文件」，会同时清理这些任务在磁盘上的视频文件
      */
     fun clearFinished() {
         viewModelScope.launch {
+            val deleteFile = settingsRepository.deleteFileOnRemove.first()
+            // 先取出待清理的已完成任务，用于判断哪些任务需要连带删除文件
+            val pendingCleanup = if (deleteFile) {
+                repository.getAllTasks().first().filter { it.status == TaskStatus.COMPLETED }
+            } else {
+                emptyList()
+            }
+            var failedCount = 0
+            for (task in pendingCleanup) {
+                if (TaskFileOps.deleteTaskFile(context, task).isFailure) failedCount++
+            }
             repository.clearFinished()
+            if (failedCount > 0) {
+                _uiEventState.update {
+                    it.copy(error = "已清除任务记录，其中 $failedCount 个文件删除失败")
+                }
+            }
         }
     }
 
@@ -441,10 +534,28 @@ class HomeViewModel @Inject constructor(
 
     /**
      * 批量删除任务
+     * 与单条删除一致：依据设置开关决定是否同时物理删除磁盘文件，
+     * 逐条处理并统计失败数量，最终给出汇总提示
      */
     fun batchDelete(taskIds: Set<Long>) {
         viewModelScope.launch {
-            taskIds.forEach { repository.deleteTask(it) }
+            // 开关状态只需读取一次，避免逐条查询设置
+            val deleteFile = settingsRepository.deleteFileOnRemove.first()
+            var failedCount = 0
+            for (taskId in taskIds) {
+                val task = repository.getTaskById(taskId)
+                if (deleteFile && task != null && task.status == TaskStatus.COMPLETED) {
+                    val result = TaskFileOps.deleteTaskFile(context, task)
+                    if (result.isFailure) failedCount++
+                }
+                repository.deleteTask(taskId)
+            }
+            // 有文件删除失败时汇总提示，成功情况不打扰用户
+            if (failedCount > 0) {
+                _uiEventState.update {
+                    it.copy(error = "已移除任务记录，其中 $failedCount 个文件删除失败")
+                }
+            }
         }
     }
 }

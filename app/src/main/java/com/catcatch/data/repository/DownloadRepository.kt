@@ -117,6 +117,22 @@ class DownloadRepository(
     }
 
     /**
+     * 更新任务的文件名与保存路径（用于已完成任务的重命名）
+     * @param taskId 任务 ID
+     * @param outputName 新的文件名（不含扩展名）
+     * @param savedPath 新的实际保存路径（DIRECT 为绝对路径，SAF 为 content URI）
+     */
+    suspend fun updateTaskName(taskId: Long, outputName: String, savedPath: String) {
+        val entity = taskDao.getTaskById(taskId) ?: return
+        // 仅更新名称与路径，其余状态字段保持不变
+        val updated = entity.copy(
+            outputName = outputName,
+            savedPath = savedPath
+        )
+        taskDao.update(updated)
+    }
+
+    /**
      * 删除任务
      */
     suspend fun deleteTask(taskId: Long) {

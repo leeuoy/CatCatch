@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
@@ -35,12 +36,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +79,8 @@ fun DownloadScreen(
 ) {
     val taskListState by viewModel.taskListState.collectAsState()
     val tasks = taskListState.tasks
+    // 「删除任务时删除文件」开关状态，用于删除确认弹窗提示是否会连带删除磁盘文件
+    val deleteFileOnRemove by viewModel.deleteFileOnRemove.collectAsState()
 
     // 多选模式状态
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -81,6 +88,34 @@ fun DownloadScreen(
 
     // 完成任务详情弹窗
     var selectedCompletedTask by remember { mutableStateOf<DownloadTask?>(null) }
+
+    // 待确认删除的任务（单条删除时记录，用于弹出二次确认）
+    var pendingDeleteTask by remember { mutableStateOf<DownloadTask?>(null) }
+    // 批量删除的二次确认开关
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    // 页面内 Snackbar：用于展示重命名、删除等操作的结果反馈
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiEvent by viewModel.uiEventState.collectAsState()
+
+    // 操作失败提示
+    LaunchedEffect(uiEvent.error) {
+        uiEvent.error?.let { error ->
+            snackbarHostState.showSnackbar(error)
+            viewModel.clearError()
+        }
+    }
+
+    // 操作成功提示
+    LaunchedEffect(uiEvent.success) {
+        uiEvent.success?.let { success ->
+            snackbarHostState.showSnackbar(
+                message = success,
+                duration = SnackbarDuration.Short
+            )
+            viewModel.clearSuccess()
+        }
+    }
 
     // 退出多选模式
     fun exitSelectionMode() {
@@ -179,7 +214,8 @@ fun DownloadScreen(
                         task = task,
                         isSelectionMode = isSelectionMode,
                         isSelected = task.id in selectedIds,
-                        onDelete = { viewModel.deleteTask(task.id) },
+                        // 删除前先记录待确认任务，弹出确认弹窗后再真正删除
+                        onDelete = { pendingDeleteTask = task },
                         onCancel = { viewModel.cancelTask(task.id) },
                         onRetry = { viewModel.retryTask(task.id) },
                         onLongClick = {
@@ -214,11 +250,17 @@ fun DownloadScreen(
                     exitSelectionMode()
                 },
                 onBatchDelete = {
-                    viewModel.batchDelete(selectedIds)
-                    exitSelectionMode()
+                    // 批量删除同样需要二次确认，避免误删已完成视频
+                    showBatchDeleteConfirm = true
                 }
             )
         }
+
+        // 底部提示条：展示重命名、删除等操作的结果（无消息时高度为 0，不占位）
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
     }
 
     // 完成任务详情弹窗
@@ -230,24 +272,141 @@ fun DownloadScreen(
             onTrim = { startSeconds, endSeconds ->
                 viewModel.trimCompletedTask(task.id, startSeconds, endSeconds)
                 selectedCompletedTask = null
+            },
+            // 重命名确认后交给 ViewModel 执行磁盘改名并回写任务记录
+            onRename = { newName ->
+                viewModel.renameCompletedTask(task.id, newName)
+                selectedCompletedTask = null
             }
+        )
+    }
+
+    // 单条删除二次确认弹窗：明确告知用户是否会连带删除磁盘文件
+    pendingDeleteTask?.let { task ->
+        DeleteTaskConfirmDialog(
+            task = task,
+            deleteFile = deleteFileOnRemove,
+            onDismiss = { pendingDeleteTask = null },
+            onConfirm = {
+                viewModel.deleteTask(task.id)
+                pendingDeleteTask = null
+            }
+        )
+    }
+
+    // 批量删除二次确认弹窗：统计选中项数量并提示文件删除影响范围
+    if (showBatchDeleteConfirm) {
+        val selectedTasks = tasks.filter { it.id in selectedIds }
+        // 仅已完成任务才有实体文件，其余状态删除不会影响磁盘
+        val completedCount = selectedTasks.count { it.status == TaskStatus.COMPLETED }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("删除 ${selectedTasks.size} 个任务？") },
+            text = {
+                Text(
+                    text = if (deleteFileOnRemove && completedCount > 0) {
+                        "其中 $completedCount 个已完成的视频文件将从磁盘彻底删除，无法恢复。"
+                    } else {
+                        "将仅从下载列表移除这些任务记录，磁盘上的视频文件会保留。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.batchDelete(selectedIds)
+                        showBatchDeleteConfirm = false
+                        exitSelectionMode()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
+            },
+            shape = RoundedCornerShape(16.dp)
         )
     }
 }
 
 /**
+ * 单条删除二次确认弹窗
+ * 依据「删除任务时删除文件」开关动态提示后果，防止误删已完成视频
+ */
+@Composable
+private fun DeleteTaskConfirmDialog(
+    task: DownloadTask,
+    deleteFile: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    // 只有已完成任务才真正持有磁盘文件
+    val willDeleteFile = deleteFile && task.status == TaskStatus.COMPLETED
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除任务？") },
+        text = {
+            Column {
+                Text(
+                    text = task.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (willDeleteFile) {
+                        "该视频文件将从磁盘彻底删除，无法恢复。"
+                    } else if (task.status == TaskStatus.COMPLETED) {
+                        "将仅移除列表记录，磁盘上的视频文件会保留。"
+                    } else {
+                        "将移除该任务并终止正在进行的下载。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (willDeleteFile) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text("删除")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
+}
+
+/**
  * 完成任务详情弹窗
- * 支持播放、打开目录，以及对已下载视频进行二次裁剪（裁头 / 截取任意区间）
+ * 支持播放、打开目录、重命名，以及对已下载视频进行二次裁剪（裁头 / 截取任意区间）
  */
 @Composable
 private fun CompletedTaskDialog(
     task: DownloadTask,
     onDismiss: () -> Unit,
-    onTrim: (startSeconds: Int, endSeconds: Int) -> Unit
+    onTrim: (startSeconds: Int, endSeconds: Int) -> Unit,
+    onRename: (newName: String) -> Unit
 ) {
     val context = LocalContext.current
     // 控制裁剪配置弹窗的显示
     var showTrimDialog by remember { mutableStateOf(false) }
+    // 控制重命名输入弹窗的显示
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     // 显示文件存储路径
     val displayPath = when {
@@ -336,6 +495,16 @@ private fun CompletedTaskDialog(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("目录")
                 }
+                // 重命名入口：修改已完成视频的文件名（磁盘文件同步改名）
+                TextButton(onClick = { showRenameDialog = true }) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("重命名")
+                }
                 // 裁剪入口：对已完成文件重新裁头或截取区间
                 TextButton(onClick = { showTrimDialog = true }) {
                     Icon(
@@ -367,6 +536,93 @@ private fun CompletedTaskDialog(
             }
         )
     }
+
+    // 重命名输入弹窗
+    if (showRenameDialog) {
+        RenameTaskDialog(
+            task = task,
+            onDismiss = { showRenameDialog = false },
+            onConfirm = { newName ->
+                showRenameDialog = false
+                onRename(newName)
+            }
+        )
+    }
+}
+
+/**
+ * 已下载视频重命名弹窗
+ * 只让用户编辑「主文件名」，扩展名保持原样，避免改坏文件类型
+ */
+@Composable
+private fun RenameTaskDialog(
+    task: DownloadTask,
+    onDismiss: () -> Unit,
+    onConfirm: (newName: String) -> Unit
+) {
+    // 原文件名与扩展名拆分：.mp4 / .mkv 等后缀不参与编辑
+    val originalName = task.outputName.ifEmpty { task.displayName }
+    val dotIndex = originalName.lastIndexOf('.')
+    val extension = if (dotIndex > 0) originalName.substring(dotIndex) else ""
+    val baseName = if (dotIndex > 0) originalName.substring(0, dotIndex) else originalName
+
+    // 用户输入的主文件名，初始值取当前名称
+    var inputText by remember { mutableStateOf(baseName) }
+    val trimmed = inputText.trim()
+    // 校验：不能为空，且不能与原名完全相同（没有改动就不必执行磁盘操作）
+    val isEmpty = trimmed.isEmpty()
+    val unchanged = trimmed == baseName
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名视频") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { value ->
+                        // 限制长度，避免生成超出文件系统限制的文件名
+                        inputText = value.take(120)
+                    },
+                    label = { Text("文件名") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = isEmpty,
+                    shape = RoundedCornerShape(12.dp),
+                    // 扩展名固定展示在输入框右侧，明确告知用户后缀不会被修改
+                    suffix = if (extension.isNotEmpty()) {
+                        { Text(extension, style = MaterialTheme.typography.bodySmall) }
+                    } else null
+                )
+                if (isEmpty) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "文件名不能为空",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "非法字符（< > : \" / \\ | ? *）会被自动替换为下划线；若目标名称已存在会自动追加序号。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed) },
+                enabled = !isEmpty && !unchanged
+            ) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
 }
 
 /**

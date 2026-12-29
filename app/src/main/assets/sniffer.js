@@ -40,6 +40,8 @@
         disguiseInitialized: false,
         // 页面标题重试状态：已确认拿到有效标题后置为 true，停止后续轮询
         titleResolved: false,
+        // 上一次已上报的标题文本，用于避免重复回调原生层
+        lastReportedTitle: '',
         // 标题重试定时器集合，切换页面时统一清理，避免旧页面定时器污染新页面
         titleTimers: []
     };
@@ -631,6 +633,8 @@
     /**
      * 判断标题是否为无意义的占位文本
      * 占位标题意味着页面正文尚未渲染完成，此时不应结束标题轮询
+     * 判定采用「完全相等」或「占位词 + 分隔符」两种形式，
+     * 避免把「Home Alone」「Loading Dock 纪录片」这类以占位词开头的正常标题误判为占位
      * @param {string} title 待检测的标题文本
      * @return {boolean} true 表示是占位标题，需要继续等待
      */
@@ -639,27 +643,41 @@
         const lower = title.trim().toLowerCase();
         // 空串或过短文本（单字符）通常不是有效标题
         if (lower.length < 2) return true;
-        return TITLE_PLACEHOLDERS.some(function(p) { return lower === p || lower.indexOf(p) === 0; });
+        return TITLE_PLACEHOLDERS.some(function(p) {
+            if (lower === p) return true;
+            if (lower.indexOf(p) !== 0) return false;
+            // 仅当占位词后面紧跟分隔符或省略号时才算占位，如「加载中...」「首页 - 站点名」
+            const rest = lower.substring(p.length).trim();
+            return rest === '' || /^[.\u2026\-|·:：,，/]/.test(rest);
+        });
     }
 
     /**
      * 从当前 DOM 中挑选最合适的页面标题（不做任何通知，纯取值）
      * 按优先级从具体到泛化依次尝试多个选择器，并过滤掉占位标题
-     * @return {string} 清洗后的标题；页面尚未渲染出有效标题时返回空串
+     * @return {{text: string, strong: boolean}} text 为清洗后的标题（空串表示尚未就绪）；
+     *         strong 表示该标题来自可靠来源（主标题 / 文档标题），可用于最终锁定
      */
     function pickPageTitle() {
-        // 选择器顺序：视频详情页标题 > 站点标题标签 > 通用标题类名
-        const selectors = [
+        // 选择器顺序沿用 0862293 之前的版本：页面主标题 h1 > 文档标题 <title> > 视频标题类名
+        // 关键点：'title' 必须紧跟 h1 之后。文档标题由服务端直接下发，是页面早期唯一稳定可用的标题来源；
+        // 若把它移除或延后，早期轮询会先命中宽泛的 [class*="title"]（如「热门推荐」「最新资讯」等模块标题），
+        // 导致最终文件名变成页面模块名而不是视频标题
+        const strongSelectors = [
             'h1',
+            'title',
             '.video-title',
             '[class*="video-title"]',
             '[class*="videoTitle"]',
             '[class*="media-title"]',
             '[class*="detail-title"]',
-            '[class*="title"]',
             'meta[property="og:title"]'
         ];
-        for (const selector of selectors) {
+        // 弱来源放最后：宽泛的类名匹配可能命中页面上的任意模块标题，只能作为兜底
+        const weakSelectors = ['[class*="title"]'];
+
+        const candidates = strongSelectors.concat(weakSelectors);
+        for (const selector of candidates) {
             const el = document.querySelector(selector);
             if (!el) continue;
             // og:title 是 meta 标签，需要读取 content 属性而非 textContent
@@ -668,14 +686,21 @@
             const text = raw.trim();
             if (isPlaceholderTitle(text)) continue;
             // 过滤非法文件名字符，并限制长度，避免生成超长文件名
-            return text.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
+            return {
+                text: text.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50),
+                // 弱来源命中的标题不视为可靠结果，后续轮询仍可被强来源覆盖
+                strong: weakSelectors.indexOf(selector) < 0
+            };
         }
-        // 兜底使用 document.title（同样需要过滤占位标题）
+        // 兜底使用 document.title（同样需要过滤占位标题），它属于可靠来源
         const docTitle = (document.title || '').trim();
         if (!isPlaceholderTitle(docTitle)) {
-            return docTitle.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50);
+            return {
+                text: docTitle.replace(/[<>:"/\\|?*]/g, '_').substring(0, 50),
+                strong: true
+            };
         }
-        return '';
+        return { text: '', strong: false };
     }
 
     /**
@@ -688,25 +713,39 @@
     }
 
     /**
-     * 单轮标题抓取：取到有效标题则通知原生层并停止后续重试
-     * @return {boolean} true 表示本轮已成功获取并上报标题
+     * 单轮标题抓取：取到可靠标题则通知原生层并停止后续重试
+     * 弱来源（宽泛类名匹配）命中的标题会先上报，但不锁定，允许后续轮询用更可靠的标题覆盖
+     * @return {boolean} true 表示本轮已成功获取并上报可靠标题
      */
     function getPageTitle() {
-        // 已确认过标题则直接返回，避免重复回调原生层
+        // 已确认过可靠标题则直接返回，避免重复回调原生层
         if (state.titleResolved) return true;
-        const title = pickPageTitle();
-        if (!title) {
+        const picked = pickPageTitle();
+        if (!picked.text) {
             log('标题尚未就绪，等待下一轮重试');
             return false;
         }
-        state.titleResolved = true;
-        // 标题已确定，清理剩余重试任务
-        clearTitleTimers();
+        // 与上一次上报的标题相同则无需重复回调原生层
+        if (picked.text === state.lastReportedTitle) {
+            // 强来源命中时视为已确认，停止轮询
+            if (picked.strong) {
+                state.titleResolved = true;
+                clearTitleTimers();
+                return true;
+            }
+            return false;
+        }
+        state.lastReportedTitle = picked.text;
+        // 仅可靠来源才锁定并停止后续轮询，弱来源继续等待更准确的标题
+        if (picked.strong) {
+            state.titleResolved = true;
+            clearTitleTimers();
+        }
         try {
-            window.Android.onTitle(title);
+            window.Android.onTitle(picked.text);
         } catch (e) {}
-        log('页面标题已获取: ' + title);
-        return true;
+        log('页面标题已获取: ' + picked.text + (picked.strong ? '' : '（弱来源，继续等待更准确的标题）'));
+        return picked.strong;
     }
 
     /**
@@ -718,6 +757,8 @@
     function scheduleTitleCapture() {
         // 重置状态并清理上一次页面遗留的定时器
         state.titleResolved = false;
+        // 清空上一次上报的标题，新页面需要重新评估标题来源
+        state.lastReportedTitle = '';
         clearTitleTimers();
 
         // 事件驱动：DOM 结构就绪与资源加载完成都是标题可能出现的时机
@@ -754,6 +795,7 @@
         state.disguiseInitialized = false;
         // 重置标题抓取状态并清理残留定时器，防止跨页面串扰
         state.titleResolved = false;
+        state.lastReportedTitle = '';
         clearTitleTimers();
         log('已清空状态');
     }

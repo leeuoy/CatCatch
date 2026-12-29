@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.AlertDialog
@@ -184,6 +185,18 @@ fun SettingsScreen(
                         title = "视频裁剪起点（全局）",
                         subtitle = if (state.trimStartSeconds > 0) "默认裁掉开头 ${state.trimStartSeconds} 秒（任务可单独覆盖）" else "默认不裁剪（任务可单独指定）",
                         onClick = { showTrimStartDialog = true }
+                    )
+                    // 删除任务时是否同时物理删除磁盘文件（默认开启）
+                    SwitchSettingsItem(
+                        icon = Icons.Default.DeleteForever,
+                        title = "删除任务时删除文件",
+                        subtitle = if (state.deleteFileOnRemove) {
+                            "从磁盘彻底删除视频文件，不可恢复"
+                        } else {
+                            "仅移除列表记录，视频文件保留在下载目录"
+                        },
+                        checked = state.deleteFileOnRemove,
+                        onCheckedChange = { viewModel.updateDeleteFileOnRemove(it) }
                     )
                 }
             }

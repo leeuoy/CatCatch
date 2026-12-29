@@ -51,7 +51,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
-            val darkMode by settingsRepository.darkMode.collectAsState(initial = 0)
+            // 初始值取深色模式（2），与 AppPreferences 默认值保持一致，避免首帧闪白
+            val darkMode by settingsRepository.darkMode.collectAsState(initial = 2)
 
             val darkTheme = when (darkMode) {
                 1 -> false
