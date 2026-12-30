@@ -11,6 +11,7 @@ import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.domain.model.Segment
 import com.catcatch.domain.model.TaskStatus
+import com.catcatch.util.NoMediaHelper
 import com.catcatch.util.NotificationUtil
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -997,41 +998,38 @@ class DownloadService : Service() {
      * 按用户设置确保物理下载目录中存在 .nomedia 文件
      * 创建后该目录下的视频不会被系统相册/媒体库扫描收录
      * 仅在设置项开启时执行，任何失败都只记录日志，不影响下载流程
+     * 具体文件操作委托给 NoMediaHelper，与设置页开关保持完全一致的行为
      * @param dir 下载目录（物理路径）
      */
     private suspend fun ensureNoMediaMarker(dir: File) {
         // 读取用户设置：未开启时直接返回，避免无谓的文件操作
         if (!settingsRepository.createNoMedia.first()) return
-        // 目录必须存在且确实是目录，否则无法创建标记文件
-        if (!dir.isDirectory) return
-        val marker = File(dir, ".nomedia")
-        // 已存在时无需重复创建，避免覆盖用户已有内容
-        if (marker.exists()) return
-        runCatching { marker.createNewFile() }
-            .onSuccess { Log.i(TAG, "已在下载目录创建 .nomedia: ${dir.absolutePath}") }
-            .onFailure { Log.w(TAG, "创建 .nomedia 失败: ${it.message}") }
+        // 交给统一工具类处理，内部会校验目录是否存在并返回失败原因
+        val result = NoMediaHelper.apply(this, null, dir.absolutePath, true)
+        // 只记录日志：标记文件创建失败不应阻断视频下载
+        if (result.success) {
+            Log.i(TAG, "已在下载目录创建 .nomedia: ${dir.absolutePath}")
+        } else {
+            Log.w(TAG, "创建 .nomedia 失败: ${result.message}")
+        }
     }
 
     /**
      * 按用户设置确保 SAF 目录树中存在 .nomedia 文件
-     * SAF 模式下无法用 File API 直接写文件，需要通过 DocumentFile 创建
+     * SAF 模式下无法用 File API 直接写文件，需要通过 DocumentsContract 创建
+     * 具体实现委托给 NoMediaHelper，其中包含文件名规范化校验与改名兜底
      * @param treeUri 用户授权的目录树 URI
      */
     private suspend fun ensureNoMediaInSaf(treeUri: Uri) {
         // 读取用户设置：未开启时直接返回
         if (!settingsRepository.createNoMedia.first()) return
-        runCatching {
-            val dir = DocumentFile.fromTreeUri(this, treeUri) ?: return@runCatching
-            // 目录中已存在 .nomedia 时无需重复创建
-            if (dir.findFile(".nomedia") != null) return@runCatching
-            // MIME 类型使用 application/octet-stream：多数 SAF 提供方不会为其追加扩展名，
-            // 可保证最终生成的文件名就是 .nomedia（text/plain 会被追加 .txt）
-            val doc = dir.createFile("application/octet-stream", ".nomedia")
-                ?: return@runCatching
-            // 写入空内容，确保文件真正落盘（部分提供方只有写入后才可见）
-            contentResolver.openOutputStream(doc.uri)?.use { out -> out.write(ByteArray(0)) }
-            Log.i(TAG, "已在 SAF 目录创建 .nomedia: ${treeUri}")
-        }.onFailure { Log.w(TAG, "在 SAF 目录创建 .nomedia 失败: ${it.message}") }
+        // 交给统一工具类处理，内部会校验最终落盘的文件名确实为 .nomedia
+        val result = NoMediaHelper.apply(this, treeUri.toString(), null, true)
+        if (result.success) {
+            Log.i(TAG, "已在 SAF 目录创建 .nomedia: $treeUri")
+        } else {
+            Log.w(TAG, "在 SAF 目录创建 .nomedia 失败: ${result.message}")
+        }
     }
 
     /**

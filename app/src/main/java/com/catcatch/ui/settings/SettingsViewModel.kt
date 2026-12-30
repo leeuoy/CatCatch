@@ -7,6 +7,7 @@ import com.catcatch.data.local.AppPreferences
 import com.catcatch.data.local.BookmarkDao
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.util.CacheManager
+import com.catcatch.util.NoMediaHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -246,30 +247,29 @@ class SettingsViewModel @Inject constructor(
     /**
      * 更新「在下载目录创建 .nomedia」开关
      * 开启时立即在当前下载目录写入 .nomedia 文件，关闭时尝试移除已存在的 .nomedia
-     * 仅对 DIRECT 模式的物理路径生效，SAF 目录在下载保存时另行处理
+     * 同时支持两种存储模式：DIRECT 物理路径与 SAF 授权目录树
+     * 即时操作的结果会通过事件提示用户，避免出现「勾选了却没有任何反馈」的情况
      * @param value true 表示创建 .nomedia，false 表示移除
      */
     fun updateCreateNoMedia(value: Boolean) {
         viewModelScope.launch {
+            // 先持久化开关，保证后续下载流程能读到最新配置
             settingsRepository.setCreateNoMedia(value)
-            // 读取当前下载目录，立即对已存在的目录生效，无需等待下一次下载
+            // 读取当前下载目录的物理路径与授权目录树 URI，立即生效无需等待下一次下载
             val dirPath = settingsRepository.downloadDir.first()
-            // 目录不是物理路径（例如 SAF 授权目录）时跳过即时处理
-            if (dirPath.startsWith("/")) {
-                val dir = java.io.File(dirPath)
-                val marker = java.io.File(dir, ".nomedia")
-                if (value) {
-                    // 开启：目录存在时确保 .nomedia 存在（已存在则不重复创建）
-                    if (dir.isDirectory && !marker.exists()) {
-                        runCatching { marker.createNewFile() }
+            val dirUri = settingsRepository.downloadDirUri.first()
+            // 交给统一工具类按存储模式处理，避免这里再重复实现判断逻辑
+            val result = NoMediaHelper.apply(context, dirUri, dirPath, value)
+            // 失败时明确告知用户原因（例如 Android 11+ 公共目录无写入权限）
+            _event.emit(
+                SettingsEvent.ShowMessage(
+                    if (result.success) {
+                        if (value) "已在下载目录创建 .nomedia" else "已移除 .nomedia"
+                    } else {
+                        result.message
                     }
-                } else {
-                    // 关闭：删除目录中已有的 .nomedia，让媒体库重新收录
-                    if (marker.exists()) {
-                        runCatching { marker.delete() }
-                    }
-                }
-            }
+                )
+            )
         }
     }
 
