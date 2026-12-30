@@ -87,6 +87,15 @@ class SettingsRepository(
         it[AppPreferences.DELETE_FILE_ON_REMOVE] ?: AppPreferences.DEFAULT_DELETE_FILE_ON_REMOVE
     }
 
+    /**
+     * 是否在下载目录创建 .nomedia 文件
+     * true = 创建 .nomedia，使该目录下的视频不被相册/媒体库扫描收录
+     * false = 不创建，视频可正常出现在相册与媒体库
+     */
+    val createNoMedia: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.CREATE_NOMEDIA] ?: AppPreferences.DEFAULT_CREATE_NOMEDIA
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -171,5 +180,13 @@ class SettingsRepository(
      */
     suspend fun setDeleteFileOnRemove(value: Boolean) {
         dataStore.edit { it[AppPreferences.DELETE_FILE_ON_REMOVE] = value }
+    }
+
+    /**
+     * 设置是否在下载目录创建 .nomedia 文件
+     * @param value true 表示创建 .nomedia（隐藏于相册/媒体库），false 表示不创建
+     */
+    suspend fun setCreateNoMedia(value: Boolean) {
+        dataStore.edit { it[AppPreferences.CREATE_NOMEDIA] = value }
     }
 }

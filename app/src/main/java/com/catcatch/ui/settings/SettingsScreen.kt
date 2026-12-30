@@ -198,6 +198,18 @@ fun SettingsScreen(
                         checked = state.deleteFileOnRemove,
                         onCheckedChange = { viewModel.updateDeleteFileOnRemove(it) }
                     )
+                    // 是否在下载目录创建 .nomedia 文件（勾选后视频不进入相册/媒体库）
+                    SwitchSettingsItem(
+                        icon = Icons.Default.VisibilityOff,
+                        title = "下载目录隐藏媒体扫描",
+                        subtitle = if (state.createNoMedia) {
+                            "已在下载目录创建 .nomedia，视频不会出现在相册/媒体库"
+                        } else {
+                            "未创建 .nomedia，视频会被相册/媒体库自动收录"
+                        },
+                        checked = state.createNoMedia,
+                        onCheckedChange = { viewModel.updateCreateNoMedia(it) }
+                    )
                 }
             }
 

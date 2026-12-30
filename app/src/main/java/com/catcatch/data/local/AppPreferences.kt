@@ -24,6 +24,8 @@ object AppPreferences {
     val NAME_BY_PAGE_TITLE = booleanPreferencesKey("name_by_page_title")  // 是否按页面标题命名文件
     val TRIM_START_SECONDS = intPreferencesKey("trim_start_seconds")  // 转码时裁掉视频开头的秒数
     val DELETE_FILE_ON_REMOVE = booleanPreferencesKey("delete_file_on_remove")  // 删除任务时是否同时物理删除磁盘文件
+    // 是否在下载目录创建 .nomedia 文件（创建后视频不会被相册/媒体库扫描收录）
+    val CREATE_NOMEDIA = booleanPreferencesKey("create_nomedia")
 
     // 默认值
     const val DEFAULT_DOWNLOAD_DIR = "/storage/emulated/0/Download/CatCatch"
@@ -42,4 +44,6 @@ object AppPreferences {
     const val DEFAULT_TRIM_START_SECONDS = 0  // 默认不裁剪（保留完整视频）
     // 默认开启：删除任务时同时从磁盘物理删除视频文件（用户明确要求删除要真实落地）
     const val DEFAULT_DELETE_FILE_ON_REMOVE = true
+    // 默认关闭：不创建 .nomedia 文件，视频仍可被相册/媒体库正常收录
+    const val DEFAULT_CREATE_NOMEDIA = false
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -42,6 +43,8 @@ data class SettingsState(
     val trimStartSeconds: Int = AppPreferences.DEFAULT_TRIM_START_SECONDS,
     // 删除任务时是否同时物理删除磁盘文件（默认开启，删除任务即删除文件）
     val deleteFileOnRemove: Boolean = AppPreferences.DEFAULT_DELETE_FILE_ON_REMOVE,
+    // 是否在下载目录创建 .nomedia 文件（勾选后视频不会被相册/媒体库扫描收录）
+    val createNoMedia: Boolean = AppPreferences.DEFAULT_CREATE_NOMEDIA,
     val cacheSize: Long = 0,
     val browserCacheSize: Long = 0,
     val downloadCacheSize: Long = 0,
@@ -103,6 +106,11 @@ class SettingsViewModel @Inject constructor(
                     settingsRepository.deleteFileOnRemove
                 ) { adBlock, timeout, nameByTitle, trimSeconds, deleteFile ->
                     arrayOf(adBlock, timeout, nameByTitle, trimSeconds, deleteFile)
+                }.combine(
+                    settingsRepository.createNoMedia
+                ) { third, createNoMedia ->
+                    // 把 .nomedia 开关追加到第三组末尾，统一交给最终合并处理
+                    arrayOf(*third, createNoMedia)
                 }
             ) { firstTwo, third ->
                 SettingsState(
@@ -121,7 +129,9 @@ class SettingsViewModel @Inject constructor(
                     nameByPageTitle = third[2] as Boolean,
                     trimStartSeconds = third[3] as Int,
                     // 删除任务时是否物理删除文件
-                    deleteFileOnRemove = third[4] as Boolean
+                    deleteFileOnRemove = third[4] as Boolean,
+                    // 是否在下载目录创建 .nomedia 文件
+                    createNoMedia = third[5] as Boolean
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -139,7 +149,9 @@ class SettingsViewModel @Inject constructor(
                     sniffTimeout = newState.sniffTimeout,
                     nameByPageTitle = newState.nameByPageTitle,
                     trimStartSeconds = newState.trimStartSeconds,
-                    deleteFileOnRemove = newState.deleteFileOnRemove
+                    deleteFileOnRemove = newState.deleteFileOnRemove,
+                    // 同步 .nomedia 开关到界面状态
+                    createNoMedia = newState.createNoMedia
                 ) }
             }
         }
@@ -229,6 +241,36 @@ class SettingsViewModel @Inject constructor(
      */
     fun updateDeleteFileOnRemove(value: Boolean) {
         viewModelScope.launch { settingsRepository.setDeleteFileOnRemove(value) }
+    }
+
+    /**
+     * 更新「在下载目录创建 .nomedia」开关
+     * 开启时立即在当前下载目录写入 .nomedia 文件，关闭时尝试移除已存在的 .nomedia
+     * 仅对 DIRECT 模式的物理路径生效，SAF 目录在下载保存时另行处理
+     * @param value true 表示创建 .nomedia，false 表示移除
+     */
+    fun updateCreateNoMedia(value: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setCreateNoMedia(value)
+            // 读取当前下载目录，立即对已存在的目录生效，无需等待下一次下载
+            val dirPath = settingsRepository.downloadDir.first()
+            // 目录不是物理路径（例如 SAF 授权目录）时跳过即时处理
+            if (dirPath.startsWith("/")) {
+                val dir = java.io.File(dirPath)
+                val marker = java.io.File(dir, ".nomedia")
+                if (value) {
+                    // 开启：目录存在时确保 .nomedia 存在（已存在则不重复创建）
+                    if (dir.isDirectory && !marker.exists()) {
+                        runCatching { marker.createNewFile() }
+                    }
+                } else {
+                    // 关闭：删除目录中已有的 .nomedia，让媒体库重新收录
+                    if (marker.exists()) {
+                        runCatching { marker.delete() }
+                    }
+                }
+            }
+        }
     }
 
     fun loadCacheSize() {
