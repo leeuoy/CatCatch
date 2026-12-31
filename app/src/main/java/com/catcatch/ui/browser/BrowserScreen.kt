@@ -330,10 +330,13 @@ private val EARLY_RESPONSE_FLUSH_SCRIPT = """
  * 3. 一次性确认弹窗的显隐。
  *
  * @param viewModel 浏览器 ViewModel，由 Hilt 注入；默认参数便于在 Compose 中直接调用
+ * @param webViewStore WebView 保留仓库，由 MainScreen 持有并传入；
+ *                     用于在切换一级页面后保留 WebView 实例，避免切回浏览器时重新加载页面
  */
 @Composable
 fun BrowserScreen(
-    viewModel: BrowserViewModel = hiltViewModel()
+    viewModel: BrowserViewModel = hiltViewModel(),
+    webViewStore: BrowserWebViewStore
 ) {
     // 主状态：包含标签、当前页面、嗅探结果、各覆盖层开关等全部信息
     val state by viewModel.state.collectAsState()
@@ -654,6 +657,7 @@ fun BrowserScreen(
                     snifferScript = snifferScript,
                     viewModel = viewModel,
                     chromeHandlers = chromeHandlers,
+                    webViewStore = webViewStore,
                     siteConfig = state.siteConfig
                 )
 
@@ -754,14 +758,17 @@ fun BrowserScreen(
                 )
 
                 Row(modifier = Modifier.fillMaxSize()) {
-                    // 左侧面板占 33% 宽度：标签项内容较短（标题 + 关闭按钮），
-                    // 窄面板即可满足，同时保留 2/3 的页面可见区域便于用户对照
+                    // 左侧面板占 75% 宽度（与历史记录面板一致）：
+                    // 之前取 33% 时，360dp 屏上只剩约 94dp 内容宽度，
+                    // 连"标题 + 操作按钮"的头部行都放不下，标签标题与 URL 更是被压成一两个字，
+                    // 因此放宽到 75%，同时保留 25% 的页面可见区域用于对照
                     Column(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(0.33f)
+                            .fillMaxWidth(0.75f)
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(12.dp)
+                            // 横向内边距压到 8dp：面板内的可用宽度要尽量留给标题与 URL
+                            .padding(horizontal = 8.dp, vertical = 12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -771,9 +778,14 @@ fun BrowserScreen(
                             Text(
                                 "标签",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                // weight(1f) + 单行省略：标题文字占满剩余宽度，
+                                // 避免在窄屏上把右侧两个操作按钮挤出面板边界
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 // 清除所有标签：直接执行不二次确认
                                 // 理由：标签是"会话级"数据，丢失成本低（不像文件或下载任务不可恢复）
                                 IconButton(onClick = { viewModel.closeAllTabs() }) {
@@ -785,11 +797,16 @@ fun BrowserScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        // 头部与列表之间的间距压到 8dp：省下的垂直空间全部让给标签列表项
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         // key = { it.id }：用稳定 id 而非索引作为 key，
                         // 关闭中间某个标签时能保证列表项与状态正确对应，避免错位
-                        LazyColumn(modifier = Modifier.weight(1f)) {
+                        // spacedBy(6.dp)：用统一间距取代每项自带的外边距，列表节奏更均匀
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             items(state.tabs, key = { it.id }) { tab ->
                                 TabItem(
                                     tab = tab,
@@ -2486,14 +2503,16 @@ private fun TabItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            // 列表项之间的间距已由 LazyColumn 的 spacedBy 统一提供，
+            // 这里不再叠加外层上下边距，避免出现"双倍空隙"压缩可展示的标签数量
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (isActive) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceVariant
             )
             .clickable { onClick() }
-            .padding(12.dp),
+            // 内边距横向 10dp / 纵向 8dp：面板已加宽，收紧内边距让标题与 URL 拿到更多字符宽度
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2519,10 +2538,13 @@ private fun TabItem(
             }
         }
 
-        // 关闭按钮：尺寸压到 24dp，保证在窄面板里不挤压标题可用宽度
+        // 标题区与关闭按钮之间留 6dp 间隔：避免长标题的文字紧贴关闭图标造成误触
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // 关闭按钮：尺寸压到 28dp（图标 16dp），在保证可点按的同时尽量不侵占标题宽度
         IconButton(
             onClick = onClose,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(28.dp)
         ) {
             Icon(
                 Icons.Default.Close,
@@ -2996,6 +3018,86 @@ private fun SniffedLinkItem(
     }
 }
 
+// ==================== WebView 保留仓库 ====================
+
+// WebView 跨页面保留仓库
+// 为什么需要它：
+// 一级导航使用 NavHost，切到「主页/下载/设置」时浏览器页会被整体销毁（离开组合），
+// 此前在 onDispose 里直接 destroy 所有 WebView，导致用户切回浏览器时所有标签
+// 都要重新创建 WebView 并重新 loadUrl —— 表现为"每次切回都强制刷新一次页面"，
+// 滚动位置、JS 状态、播放进度全部丢失。
+// 解决思路：把 WebView 实例放进这个仓库（由 MainScreen 持有，生命周期与主界面一致），
+// 浏览器页销毁时只把 WebView 从容器摘下而不销毁，切回时再原样挂回新容器，
+// 因为地址没变，LaunchedEffect 也不会再触发 loadUrl，页面自然保持原状。
+// 注意：仓库只在主线程访问（创建/挂载/销毁 WebView 都必须在主线程），因此不加锁。
+class BrowserWebViewStore {
+
+    /**
+     * tabId -> WebView 实例映射
+     * 直接暴露可变 Map，供 [CatCatchWebView] 当作"实例注册表"使用（增删都在同一个表里同步）
+     */
+    val views: MutableMap<String, WebView> = mutableMapOf()
+
+    /**
+     * tabId -> 最近一次已下发给 WebView 的加载地址
+     * 用途：切回浏览器时判断"这次地址变化是不是用户主动要求的新导航"。
+     * 若只比较 tab.url 与 webView.url，遇到 SPA 改 hash、页面正在加载等场景会误判成地址变化
+     * 而触发一次多余的 loadUrl；记录上次请求的地址后，同一地址不会重复下发。
+     */
+    private val lastRequestedUrls: MutableMap<String, String?> = mutableMapOf()
+
+    /**
+     * 读取某个标签最近一次已下发的加载地址
+     * @param tabId 标签 id
+     * @return 上次请求加载的地址，从未请求过时为 null
+     */
+    fun lastRequestedUrl(tabId: String): String? = lastRequestedUrls[tabId]
+
+    /**
+     * 记录某个标签最近一次已下发的加载地址
+     * @param tabId 标签 id
+     * @param url 已下发给 WebView 的地址
+     */
+    fun recordRequestedUrl(tabId: String, url: String) {
+        lastRequestedUrls[tabId] = url
+    }
+
+    /**
+     * 销毁并移除某个标签的 WebView（标签被关闭时调用）
+     * @param tabId 要销毁的标签 id
+     */
+    fun destroy(tabId: String) {
+        lastRequestedUrls.remove(tabId)
+        views.remove(tabId)?.let { destroyWebView(it) }
+    }
+
+    /**
+     * 销毁仓库中的全部 WebView（主界面销毁时调用，防止原生内存泄漏）
+     */
+    fun destroyAll() {
+        views.values.forEach { destroyWebView(it) }
+        views.clear()
+        lastRequestedUrls.clear()
+    }
+
+    /**
+     * 按官方推荐顺序销毁单个 WebView
+     * 顺序：置空 client → 移出父容器 → 停止加载 → 移除子视图 → destroy，
+     * 任意一步失败都吞掉异常，保证批量清理不会因单个实例异常而中断
+     * @param webView 待销毁的 WebView 实例
+     */
+    private fun destroyWebView(webView: WebView) {
+        try {
+            webView.webViewClient = WebViewClient()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.stopLoading()
+            webView.removeAllViews()
+            webView.destroy()
+        } catch (_: Exception) {
+        }
+    }
+}
+
 // ==================== WebView（多实例管理）====================
 
 // WebView 容器与多标签实例管理
@@ -3012,11 +3114,13 @@ private fun CatCatchWebView(
     snifferScript: String,                                        // 注入的嗅探脚本
     viewModel: BrowserViewModel,                                  // 浏览器 ViewModel（提供 JS 执行、状态回传入口）
     chromeHandlers: BrowserChromeHandlers,                         // WebChromeClient 各类回调的宿主处理逻辑
+    webViewStore: BrowserWebViewStore,                            // 跨页面保留的 WebView 仓库（切 Tab 不重建、不刷新）
     siteConfig: com.catcatch.ui.browser.model.SiteConfig? = null    // 当前站点配置（决定 UA、嗅探策略等）
 ) {
-    // tabId -> WebView 的映射：remember 保证在组合生命周期内只创建一次，
-    // 用 Map 而非 List 是为了 O(1) 按标签定位实例
-    val webViews = remember { mutableMapOf<String, WebView>() }
+    // tabId -> WebView 的映射：直接复用仓库里的同一张表（而不是每次组合新建空 Map），
+    // 这样从其他一级页面切回浏览器时，已有 WebView 仍在表里，update 会把它重新挂回容器，
+    // 不会走"新建实例 → loadUrl"的重建路径
+    val webViews = webViewStore.views
     val context = LocalContext.current
 
     // 注册 JS 执行和导航回调
@@ -3046,9 +3150,17 @@ private fun CatCatchWebView(
     LaunchedEffect(activeTabId, currentTab?.url) {
         val webView = webViews[activeTabId] ?: return@LaunchedEffect
         val tab = currentTab ?: return@LaunchedEffect
-        // 双重判空 + URL 比对：避免对空 URL 发起加载，也避免重复加载当前已展示的地址
-        // （后者会造成页面闪一下并丢失当前滚动位置）
-        if (tab.url.isNotEmpty() && webView.url != tab.url) {
+        // 双重判空 + 三重判定：避免对空 URL 发起加载，也避免切回浏览器时被强制刷新一次
+        // 1) tab.url 为空（新标签页）→ 不加载；
+        // 2) webView.url == tab.url → WebView 当前展示的就是这个地址，无需再加载；
+        // 3) 本次地址与"上次已下发给该 WebView 的地址"相同 → 说明地址没被用户改过，
+        //    只是界面重建/切标签引起的重新检查（如从其他一级页面切回），同样不加载。
+        //    若只看 webView.url，SPA 改 hash 或页面仍在加载时会被误判成"地址变了"而重新加载。
+        if (tab.url.isEmpty()) return@LaunchedEffect
+        val alreadyShowing = webView.url == tab.url
+        val sameAsLastRequest = webViewStore.lastRequestedUrl(tab.id) == tab.url && webView.url != null
+        if (!alreadyShowing && !sameAsLastRequest) {
+            webViewStore.recordRequestedUrl(tab.id, tab.url)
             webView.loadUrl(tab.url)
         }
     }
@@ -3154,11 +3266,22 @@ private fun CatCatchWebView(
             }
             lastAppliedKey.set(structureKey)
 
-            // 步骤一：为新增的标签创建 WebView
+            // 步骤一：为新增的标签创建 WebView；已保留的 WebView 则重新挂回当前容器
             // 判断条件里的 tab.url.isNotEmpty()：新标签页（还没输入地址）不需要创建 WebView，
             // 避免为空白标签白白占用一份 WebView 内存
             for (tab in tabs) {
-                if (tab.id !in webViews && tab.url.isNotEmpty()) {
+                val existing = webViews[tab.id]
+                if (existing != null) {
+                    // 仓库里已有实例：从其他一级页面切回浏览器时，旧容器已随页面销毁，
+                    // WebView 处于"无父容器"状态，这里把它重新挂到新容器上即可继续显示，
+                    // 不需要重新创建、也不会触发重新加载
+                    if (existing.parent !== container) {
+                        (existing.parent as? ViewGroup)?.removeView(existing)
+                        container.addView(existing)
+                    }
+                    continue
+                }
+                if (tab.url.isNotEmpty()) {
                     val webView = createWebView(context, tab.id, snifferScript, viewModel, chromeHandlers, siteConfig)
                     webView.visibility = android.view.View.INVISIBLE  // 先隐藏，加载完成后显示
                     webViews[tab.id] = webView
@@ -3193,11 +3316,8 @@ private fun CatCatchWebView(
             // 仅从父容器移除而不 destroy 会造成内存泄漏
             val toRemove = webViews.keys.filter { it !in tabIds }
             for (id in toRemove) {
-                webViews[id]?.let { webView ->
-                    container.removeView(webView)
-                    webView.destroy()
-                }
-                webViews.remove(id)
+                // 交给仓库销毁：会同时清掉该标签的"上次请求地址"记录，避免残留脏数据
+                webViewStore.destroy(id)
             }
         }
     )
@@ -3205,21 +3325,20 @@ private fun CatCatchWebView(
     // Composable 销毁时清理
     DisposableEffect(Unit) {
         onDispose {
-            // 先解绑 ViewModel 侧的回调：否则 ViewModel 仍持有已销毁 WebView 的闭包引用，
-            // 后续触发 JS 执行会调用到已 destroy 的实例（抛 IllegalStateException）
+            // 先解绑 ViewModel 侧的回调：否则 ViewModel 仍持有旧闭包引用，
+            // 后续触发 JS 执行会调用到已经不在当前界面的 WebView
             viewModel.registerJsExecutor(null)
             viewModel.registerWebviewAction(null)
+            // 关键：这里只把 WebView 从容器摘下，不销毁也不清空仓库。
+            // 切到其他一级页面时浏览器页会被销毁，WebView 由 MainScreen 持有的
+            // [BrowserWebViewStore] 继续保活；切回来时重新挂回容器即可恢复原页面，
+            // 不会重建实例、不会重新加载（真正销毁发生在关闭标签或主界面销毁时）
             webViews.values.forEach { webView ->
                 try {
-                    // 按官方推荐顺序销毁：置空 client → 移出父容器 → 停止加载 → 移除子视图 → destroy
-                    webView.webViewClient = WebViewClient()
-                    (webView.parent as? android.widget.FrameLayout)?.removeView(webView)
-                    webView.stopLoading()
-                    webView.removeAllViews()
-                    webView.destroy()
-                } catch (_: Exception) {}
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                } catch (_: Exception) {
+                }
             }
-            webViews.clear()
         }
     }
 }

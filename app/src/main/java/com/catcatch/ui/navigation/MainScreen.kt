@@ -16,6 +16,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 // Modifier：布局修饰
 import androidx.compose.ui.Modifier
+// DisposableEffect：主界面销毁时释放 WebView 仓库
+import androidx.compose.runtime.DisposableEffect
 // hiltViewModel：从 Hilt 作用域获取 ViewModel 实例
 import androidx.hilt.navigation.compose.hiltViewModel
 // NavHost：路由宿主，承载各页面
@@ -28,6 +30,8 @@ import androidx.navigation.compose.rememberNavController
 import com.catcatch.domain.model.TaskStatus
 // BrowserScreen：浏览器页
 import com.catcatch.ui.browser.BrowserScreen
+// BrowserWebViewStore：跨页面保留 WebView 的仓库（切 Tab 回来不刷新页面）
+import com.catcatch.ui.browser.BrowserWebViewStore
 // BrowserViewModel：浏览器页 ViewModel（在此提升作用域）
 import com.catcatch.ui.browser.BrowserViewModel
 // DownloadScreen：下载列表页
@@ -78,6 +82,16 @@ fun MainScreen(
     val sharedViewModel: HomeViewModel = hiltViewModel()
     // 浏览器 ViewModel，提升到 MainScreen 级别避免切换 tab 时丢失标签状态
     val sharedBrowserViewModel: BrowserViewModel = hiltViewModel()
+    // WebView 保留仓库：放在 MainScreen 这一层，使其生命周期与主界面一致。
+    // 切到「主页/下载/设置」时浏览器页会被 NavHost 销毁，WebView 实例由本仓库保活；
+    // 切回浏览器时直接挂回新容器，不再重新加载页面（避免"每次切回都强制刷新一次"）
+    val browserWebViewStore = remember { BrowserWebViewStore() }
+    // 主界面离开组合（Activity 销毁 / 配置变更重建）时销毁仓库里全部 WebView：
+    // WebView 持有大量原生内存，若不在此释放会造成泄漏；
+    // 同时避免新 Activity 复用持有旧 Activity Context 的 WebView
+    DisposableEffect(Unit) {
+        onDispose { browserWebViewStore.destroyAll() }
+    }
     // 订阅任务列表状态：用于统计进行中任务数量
     val taskListState by sharedViewModel.taskListState.collectAsState()
     // 进行中任务计数：派生状态，仅在计数真正变化时才触发导航栏重组
@@ -105,8 +119,11 @@ fun MainScreen(
         ) {
             // 主页：传入共享的 HomeViewModel
             composable(Screen.Home.route) { HomeScreen(viewModel = sharedViewModel) }
-            // 浏览器：传入提升作用域的 BrowserViewModel，保证切 Tab 不丢标签
-            composable(Screen.Browser.route) { BrowserScreen(viewModel = sharedBrowserViewModel) }
+            // 浏览器：传入提升作用域的 BrowserViewModel（保证切 Tab 不丢标签）
+            // 以及 MainScreen 持有的 WebView 仓库（保证切 Tab 回来不重新加载页面）
+            composable(Screen.Browser.route) {
+                BrowserScreen(viewModel = sharedBrowserViewModel, webViewStore = browserWebViewStore)
+            }
             // 下载列表：复用同一个 HomeViewModel，与主页共享任务数据
             composable(Screen.Downloads.route) { DownloadScreen(viewModel = sharedViewModel) }
             // 设置页：内部自行获取 SettingsViewModel，无需外部传入
