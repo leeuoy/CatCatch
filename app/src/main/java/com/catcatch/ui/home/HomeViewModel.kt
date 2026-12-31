@@ -583,4 +583,129 @@ class HomeViewModel @Inject constructor(
             }
         }
     }
+
+    /**
+     * 批量按关键字替换重命名已完成任务
+     *
+     * 处理流程：
+     * 1. 从选中任务中筛选出已完成任务（只有它们才持有实体文件）
+     * 2. 逐条执行关键字替换 + 磁盘改名，成功后同步回写任务记录的名称与路径
+     * 3. 统计成功/跳过/失败数量并给出汇总提示
+     *
+     * @param taskIds 用户选中的任务 ID 集合
+     * @param findText 要查找的关键字
+     * @param replaceText 替换为的内容；为空表示删除该关键字
+     * @param useRegex 是否把查找内容当作正则表达式
+     */
+    fun batchRenameByReplace(taskIds: Set<Long>, findText: String, replaceText: String, useRegex: Boolean) {
+        viewModelScope.launch {
+            if (findText.isEmpty()) {
+                _uiEventState.update { it.copy(error = "请填写要替换的关键字") }
+                return@launch
+            }
+
+            // 仅已完成任务才有实体文件，其余状态直接忽略
+            val completedTasks = taskIds.mapNotNull { repository.getTaskById(it) }
+                .filter { it.status == TaskStatus.COMPLETED }
+            if (completedTasks.isEmpty()) {
+                _uiEventState.update { it.copy(error = "选中项中没有已完成的任务可重命名") }
+                return@launch
+            }
+
+            val outcomes = TaskFileOps.batchRenameByReplace(
+                context = context,
+                tasks = completedTasks,
+                findText = findText,
+                replaceText = replaceText,
+                useRegex = useRegex
+            )
+
+            // 成功项需要回写任务记录，保证后续播放、打开目录能定位到新文件
+            var successCount = 0
+            var failedCount = 0
+            for (outcome in outcomes) {
+                val renamed = outcome.renamed
+                if (renamed != null) {
+                    repository.updateTaskName(outcome.taskId, renamed.outputName, renamed.savedPath)
+                    successCount++
+                } else if (outcome.error != null) {
+                    failedCount++
+                }
+            }
+
+            // 结果汇总：成功优先提示，失败项单独提示，避免两类信息互相覆盖
+            if (failedCount > 0) {
+                _uiEventState.update {
+                    it.copy(error = "批量重命名完成，成功 $successCount 个，失败 $failedCount 个")
+                }
+            } else if (successCount > 0) {
+                _uiEventState.update {
+                    it.copy(success = "已重命名 $successCount 个文件")
+                }
+            } else {
+                _uiEventState.update {
+                    it.copy(error = "没有文件名包含「$findText」，未做任何修改")
+                }
+            }
+        }
+    }
+
+    /**
+     * 批量统一重命名已完成任务：按「前缀 + 递增序号」重排文件名
+     *
+     * 序号按传入顺序从 1 开始递增，适合把同一批剧集整理成连续命名。
+     * 处理流程与关键字替换一致：逐条改名 → 回写记录 → 汇总提示。
+     *
+     * @param taskIds 用户选中的任务 ID 集合
+     * @param prefix 新文件名前缀
+     */
+    fun batchRenameSequential(taskIds: Set<Long>, prefix: String) {
+        viewModelScope.launch {
+            if (prefix.isBlank()) {
+                _uiEventState.update { it.copy(error = "请填写新名称前缀") }
+                return@launch
+            }
+
+            // 仅已完成任务才有实体文件，其余状态直接忽略
+            val completedTasks = taskIds.mapNotNull { repository.getTaskById(it) }
+                .filter { it.status == TaskStatus.COMPLETED }
+            if (completedTasks.isEmpty()) {
+                _uiEventState.update { it.copy(error = "选中项中没有已完成的任务可重命名") }
+                return@launch
+            }
+
+            val outcomes = TaskFileOps.batchRenameSequential(
+                context = context,
+                tasks = completedTasks,
+                prefix = prefix
+            )
+
+            // 成功项回写任务记录，失败项计数
+            var successCount = 0
+            var failedCount = 0
+            for (outcome in outcomes) {
+                val renamed = outcome.renamed
+                if (renamed != null) {
+                    repository.updateTaskName(outcome.taskId, renamed.outputName, renamed.savedPath)
+                    successCount++
+                } else if (outcome.error != null) {
+                    failedCount++
+                }
+            }
+
+            if (failedCount > 0) {
+                _uiEventState.update {
+                    it.copy(error = "批量重命名完成，成功 $successCount 个，失败 $failedCount 个")
+                }
+            } else if (successCount > 0) {
+                _uiEventState.update {
+                    it.copy(success = "已重命名 $successCount 个文件")
+                }
+            } else {
+                _uiEventState.update {
+                    it.copy(error = "新名称与原名一致，未做任何修改")
+                }
+            }
+        }
+    }
 }

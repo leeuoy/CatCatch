@@ -63,6 +63,132 @@ object TaskFileOps {
     }
 
     /**
+     * 在文件名主名中执行关键字替换（纯字符串处理，不涉及磁盘操作）
+     *
+     * 供批量重命名弹窗做「替换结果预览」以及实际批量改名时复用，
+     * 保证预览与最终执行结果完全一致。
+     *
+     * @param baseName 原始文件名主名（不含扩展名）
+     * @param findText 要查找的关键字
+     * @param replaceText 替换为的内容；为空表示直接删除该关键字
+     * @param useRegex 是否把 findText 当作正则表达式解释
+     * @return 替换后的主名；查找内容为空或正则非法时原样返回
+     */
+    fun replaceInBaseName(
+        baseName: String,
+        findText: String,
+        replaceText: String,
+        useRegex: Boolean
+    ): String {
+        if (findText.isEmpty()) return baseName
+        return if (useRegex) {
+            // 正则替换：正则不合法时不做任何改动，避免异常向上抛出打断批量流程
+            runCatching {
+                Regex(findText).replace(baseName, replaceText)
+            }.getOrDefault(baseName)
+        } else {
+            // 普通替换：按字面量忽略大小写地移除/替换关键字
+            baseName.replace(findText, replaceText, ignoreCase = true)
+        }
+    }
+
+    /**
+     * 批量重命名的单条执行结果
+     * @param taskId 任务 ID
+     * @param originalName 修改前的文件名主名
+     * @param renamed 改名成功后的新名称与路径；失败时为 null
+     * @param error 失败原因
+     */
+    data class BatchRenameOutcome(
+        val taskId: Long,
+        val originalName: String,
+        val renamed: RenameResult?,
+        val error: String?
+    )
+
+    /**
+     * 批量按关键字替换重命名
+     *
+     * 逐条处理传入的已完成任务：先对主名做关键字替换，名称无变化则跳过（不计入失败），
+     * 有变化才真正操作磁盘文件。单条失败不影响其余任务，最终由调用方汇总提示。
+     *
+     * @param context 上下文
+     * @param tasks 待处理的任务列表（调用方需自行过滤为已完成状态）
+     * @param findText 要查找的关键字
+     * @param replaceText 替换内容（为空表示删除关键字）
+     * @param useRegex 是否使用正则
+     * @return 逐条的执行结果
+     */
+    fun batchRenameByReplace(
+        context: Context,
+        tasks: List<DownloadTask>,
+        findText: String,
+        replaceText: String,
+        useRegex: Boolean
+    ): List<BatchRenameOutcome> {
+        return tasks.map { task ->
+            // 计算替换后的新主名；无变化时直接跳过，避免无意义的磁盘操作
+            val newBaseName = replaceInBaseName(task.outputName, findText, replaceText, useRegex)
+            if (newBaseName == task.outputName || sanitizeBaseName(newBaseName).isEmpty()) {
+                return@map BatchRenameOutcome(
+                    taskId = task.id,
+                    originalName = task.outputName,
+                    renamed = null,
+                    // 替换后为空说明用户把整个名字都删掉了，属于需要提示的异常情况
+                    error = if (sanitizeBaseName(newBaseName).isEmpty() && newBaseName != task.outputName) {
+                        "替换后文件名为空"
+                    } else null
+                )
+            }
+            val result = renameTaskFile(context, task, newBaseName)
+            BatchRenameOutcome(
+                taskId = task.id,
+                originalName = task.outputName,
+                renamed = result.getOrNull(),
+                error = result.exceptionOrNull()?.message
+            )
+        }
+    }
+
+    /**
+     * 批量统一重命名：按「前缀 + 递增序号」重排文件名
+     *
+     * 序号从 1 开始递增，与任务在传入列表中的顺序一致（调用方通常按列表展示顺序传入）。
+     * 单条失败不影响其余任务，最终由调用方汇总提示。
+     *
+     * @param context 上下文
+     * @param tasks 待处理的任务列表（调用方需自行过滤为已完成状态）
+     * @param prefix 新文件名前缀
+     * @return 逐条的执行结果
+     */
+    fun batchRenameSequential(
+        context: Context,
+        tasks: List<DownloadTask>,
+        prefix: String
+    ): List<BatchRenameOutcome> {
+        val safePrefix = sanitizeBaseName(prefix)
+        return tasks.mapIndexed { index, task ->
+            val newBaseName = "$safePrefix${index + 1}"
+            // 新名字与原名完全一致时无需改名
+            if (newBaseName == task.outputName) {
+                return@mapIndexed BatchRenameOutcome(
+                    taskId = task.id,
+                    originalName = task.outputName,
+                    renamed = null,
+                    error = null
+                )
+            }
+            val result = renameTaskFile(context, task, newBaseName)
+            BatchRenameOutcome(
+                taskId = task.id,
+                originalName = task.outputName,
+                renamed = result.getOrNull(),
+                error = result.exceptionOrNull()?.message
+            )
+        }
+    }
+
+    /**
      * 物理删除任务对应的视频文件
      *
      * 说明：
