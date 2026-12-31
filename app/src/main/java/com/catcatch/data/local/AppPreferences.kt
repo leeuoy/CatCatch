@@ -26,6 +26,8 @@ object AppPreferences {
     val DELETE_FILE_ON_REMOVE = booleanPreferencesKey("delete_file_on_remove")  // 删除任务时是否同时物理删除磁盘文件
     // 是否在下载目录创建 .nomedia 文件（创建后视频不会被相册/媒体库扫描收录）
     val CREATE_NOMEDIA = booleanPreferencesKey("create_nomedia")
+    // 是否在每次页面加载前清空上一次的嗅探结果（勾选后每次新页面开始加载时清空，不勾选则保留历史结果）
+    val CLEAR_SNIFF_ON_PAGE_LOAD = booleanPreferencesKey("clear_sniff_on_page_load")
 
     // 默认值
     const val DEFAULT_DOWNLOAD_DIR = "/storage/emulated/0/Download/CatCatch"
@@ -46,4 +48,6 @@ object AppPreferences {
     const val DEFAULT_DELETE_FILE_ON_REMOVE = true
     // 默认关闭：不创建 .nomedia 文件，视频仍可被相册/媒体库正常收录
     const val DEFAULT_CREATE_NOMEDIA = false
+    // 默认关闭：保持现有行为，页面加载时不主动清空上一次的嗅探结果
+    const val DEFAULT_CLEAR_SNIFF_ON_PAGE_LOAD = false
 }

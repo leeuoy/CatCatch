@@ -261,6 +261,18 @@ fun SettingsScreen(
                         subtitle = "${state.sniffTimeout} 秒",
                         onClick = { showSniffTimeoutDialog = true }
                     )
+                    // 页面加载前清空嗅探结果开关：勾选后每次新页面开始加载即清空上一轮结果
+                    SwitchSettingsItem(
+                        icon = Icons.Default.DeleteSweep,
+                        title = "页面加载前清空嗅探结果",
+                        subtitle = if (state.clearSniffOnPageLoad) {
+                            "每次页面开始加载时清空上一次的嗅探结果"
+                        } else {
+                            "保持现状：页面加载不影响已嗅探到的结果"
+                        },
+                        checked = state.clearSniffOnPageLoad,
+                        onCheckedChange = { viewModel.updateClearSniffOnPageLoad(it) }
+                    )
                 }
             }
 

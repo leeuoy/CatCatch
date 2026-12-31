@@ -46,6 +46,8 @@ data class SettingsState(
     val deleteFileOnRemove: Boolean = AppPreferences.DEFAULT_DELETE_FILE_ON_REMOVE,
     // 是否在下载目录创建 .nomedia 文件（勾选后视频不会被相册/媒体库扫描收录）
     val createNoMedia: Boolean = AppPreferences.DEFAULT_CREATE_NOMEDIA,
+    // 是否在每次页面加载前清空上一次的嗅探结果（勾选后每次新页面加载时清空列表）
+    val clearSniffOnPageLoad: Boolean = AppPreferences.DEFAULT_CLEAR_SNIFF_ON_PAGE_LOAD,
     val cacheSize: Long = 0,
     val browserCacheSize: Long = 0,
     val downloadCacheSize: Long = 0,
@@ -112,6 +114,12 @@ class SettingsViewModel @Inject constructor(
                 ) { third, createNoMedia ->
                     // 把 .nomedia 开关追加到第三组末尾，统一交给最终合并处理
                     arrayOf(*third, createNoMedia)
+                }.combine(
+                    // 追加「页面加载前清空嗅探结果」开关，避免继续嵌套 combine 造成层级过深
+                    settingsRepository.clearSniffOnPageLoad
+                ) { thirdGroup, clearSniff ->
+                    // 把新增开关追加到末尾，最终合并时按索引取值
+                    arrayOf(*thirdGroup, clearSniff)
                 }
             ) { firstTwo, third ->
                 SettingsState(
@@ -132,7 +140,9 @@ class SettingsViewModel @Inject constructor(
                     // 删除任务时是否物理删除文件
                     deleteFileOnRemove = third[4] as Boolean,
                     // 是否在下载目录创建 .nomedia 文件
-                    createNoMedia = third[5] as Boolean
+                    createNoMedia = third[5] as Boolean,
+                    // 是否在每次页面加载前清空上一次嗅探结果
+                    clearSniffOnPageLoad = third[6] as Boolean
                 )
             }.collect { newState ->
                 _state.update { it.copy(
@@ -152,7 +162,9 @@ class SettingsViewModel @Inject constructor(
                     trimStartSeconds = newState.trimStartSeconds,
                     deleteFileOnRemove = newState.deleteFileOnRemove,
                     // 同步 .nomedia 开关到界面状态
-                    createNoMedia = newState.createNoMedia
+                    createNoMedia = newState.createNoMedia,
+                    // 同步「页面加载前清空嗅探结果」开关到界面状态
+                    clearSniffOnPageLoad = newState.clearSniffOnPageLoad
                 ) }
             }
         }
@@ -271,6 +283,16 @@ class SettingsViewModel @Inject constructor(
                 )
             )
         }
+    }
+
+    /**
+     * 更新「页面加载前清空上一次嗅探结果」开关
+     * 开启后浏览器每次开始加载新页面时会清空当前标签已有的嗅探列表，避免新旧结果混在一起
+     * 关闭时保持现有行为，页面加载不影响已嗅探到的结果
+     * @param value true 表示清空，false 表示保留
+     */
+    fun updateClearSniffOnPageLoad(value: Boolean) {
+        viewModelScope.launch { settingsRepository.setClearSniffOnPageLoad(value) }
     }
 
     fun loadCacheSize() {

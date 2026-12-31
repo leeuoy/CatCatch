@@ -73,6 +73,22 @@ object AppModule {
                     db.execSQL("ALTER TABLE tasks ADD COLUMN trimEndSeconds INTEGER NOT NULL DEFAULT 0")
                 }
             })
+            // 从 v9 升级到 v10：新增 history 表（浏览器历史记录管理）
+            // 建表语句与 Room 依据 HistoryEntity 生成的 schema 保持一致，避免校验失败
+            .addMigrations(object : androidx.room.migration.Migration(9, 10) {
+                override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    // 历史记录主表：url 唯一，重复访问时由 REPLACE 策略更新时间
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `history` (" +
+                            "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                            "`url` TEXT NOT NULL, " +
+                            "`title` TEXT NOT NULL, " +
+                            "`visitedAt` INTEGER NOT NULL)"
+                    )
+                    // url 唯一索引：保证同一地址只保留一条历史记录
+                    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_history_url` ON `history` (`url`)")
+                }
+            })
             // 兜底策略：遇到未定义的迁移路径时重建表，避免应用启动崩溃
             .fallbackToDestructiveMigration()
             .build()
@@ -94,6 +110,16 @@ object AppModule {
     @Singleton
     fun provideBookmarkDao(database: AppDatabase): BookmarkDao {
         return database.bookmarkDao()
+    }
+
+    /**
+     * 提供 HistoryDao
+     * 浏览器历史记录管理的数据库访问入口
+     */
+    @Provides
+    @Singleton
+    fun provideHistoryDao(database: AppDatabase): com.catcatch.data.local.HistoryDao {
+        return database.historyDao()
     }
 
     /**

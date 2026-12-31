@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -117,6 +118,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.catcatch.data.local.BookmarkEntity
+import com.catcatch.data.local.HistoryEntity
 import com.catcatch.ui.browser.config.SiteConfigs
 import com.catcatch.ui.browser.model.SniffSource
 import com.catcatch.ui.browser.model.Tab
@@ -173,6 +175,9 @@ fun BrowserScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val bookmarks by viewModel.bookmarks.collectAsState()
+    // 历史记录列表与搜索关键字（用于历史记录管理面板）
+    val historyList by viewModel.history.collectAsState()
+    val historyQuery by viewModel.historyQuery.collectAsState()
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
 
@@ -284,6 +289,8 @@ fun BrowserScreen(
             state.isSnifferPanelOpen -> viewModel.closeSnifferPanel()
             state.linkContextMenuUrl != null -> viewModel.dismissLinkContextMenu()
             state.isBookmarkManagerOpen -> viewModel.closeBookmarkManager()
+            // 历史记录面板优先级高于标签面板，保证返回键先关闭最上层的覆盖层
+            state.isHistoryManagerOpen -> viewModel.closeHistoryManager()
             state.isTabManagerOpen -> viewModel.closeTabManager()
             state.mode == BrowserMode.BROWSING && state.canGoBack -> viewModel.goBack()
             state.mode == BrowserMode.BROWSING -> viewModel.goHome()
@@ -294,6 +301,8 @@ fun BrowserScreen(
     // 本地 URL 输入状态
     var localUrl by remember { mutableStateOf(state.currentUrl) }
     var isEditing by remember { mutableStateOf(false) }
+    // 嗅探结果「一键清空」的二次确认弹窗显隐状态
+    var showClearSniffConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(state.currentUrl) {
         if (!isEditing && localUrl != state.currentUrl) {
             localUrl = state.currentUrl
@@ -329,7 +338,9 @@ fun BrowserScreen(
                 onRefresh = { viewModel.loadUrl(localUrl) },
                 onTabManager = viewModel::toggleTabManager,
                 onBookmark = { viewModel.toggleBookmark() },
-                onBookmarkManager = { viewModel.toggleBookmarkManager() }
+                onBookmarkManager = { viewModel.toggleBookmarkManager() },
+                // 历史记录管理按钮入口
+                onHistoryManager = { viewModel.toggleHistoryManager() }
             )
 
             // 加载进度条
@@ -584,6 +595,50 @@ fun BrowserScreen(
             }
         }
 
+        // 历史记录管理覆盖层：结构与书签面板一致，右侧滑入半屏面板
+        AnimatedVisibility(
+            visible = state.isHistoryManagerOpen,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 })
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // 半透明遮罩，点击空白处关闭面板
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable { viewModel.closeHistoryManager() }
+                )
+
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.End) {
+                    // 右侧空白区域（点击关闭）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(1f)
+                            .clickable(
+                                onClick = { viewModel.closeHistoryManager() },
+                                indication = null,
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            )
+                    )
+
+                    // 右侧历史记录面板（宽度 50%）
+                    HistoryManagerPanel(
+                        history = historyList,
+                        query = historyQuery,
+                        onQueryChange = { viewModel.setHistoryQuery(it) },
+                        onClose = { viewModel.closeHistoryManager() },
+                        onItemClick = { url -> viewModel.openHistoryInCurrentTab(url) },
+                        onItemDelete = { id -> viewModel.deleteHistory(id) },
+                        onItemsDelete = { ids -> viewModel.deleteSelectedHistory(ids) },
+                        onClearAll = { viewModel.clearHistory() },
+                        onOpenInNewTab = { url -> viewModel.openHistoryInNewTab(url) }
+                    )
+                }
+            }
+        }
+
         // 嗅探结果弹窗
         if (state.isSnifferPanelOpen) {
             AlertDialog(
@@ -595,8 +650,17 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("嗅探结果")
-                        TextButton(onClick = { viewModel.addAllTasks() }) {
-                            Text("全部添加")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 一键清空：带二次确认，避免误触丢失全部嗅探结果
+                            TextButton(
+                                onClick = { showClearSniffConfirm = true },
+                                enabled = state.activeTabSniffedLinks.isNotEmpty()
+                            ) {
+                                Text("清空", color = MaterialTheme.colorScheme.error)
+                            }
+                            TextButton(onClick = { viewModel.addAllTasks() }) {
+                                Text("全部添加")
+                            }
                         }
                     }
                 },
@@ -623,6 +687,31 @@ fun BrowserScreen(
                     }
                 },
                 shape = RoundedCornerShape(16.dp)
+            )
+        }
+
+        // 嗅探结果一键清空的二次确认弹窗
+        if (showClearSniffConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClearSniffConfirm = false },
+                title = { Text("清空嗅探结果") },
+                text = {
+                    Text("确定清空本次嗅探到的 ${state.activeTabSniffedLinks.size} 个链接？此操作不可撤销。")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        // 执行清空并关闭确认框，嗅探面板保持打开便于继续重新嗅探
+                        viewModel.clearSniffedLinks()
+                        showClearSniffConfirm = false
+                    }) {
+                        Text("清空", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearSniffConfirm = false }) {
+                        Text("取消")
+                    }
+                }
             )
         }
 
@@ -784,11 +873,13 @@ private fun AddressBar(
     onRefresh: () -> Unit,
     onTabManager: () -> Unit,
     onBookmark: () -> Unit,
-    onBookmarkManager: () -> Unit
+    onBookmarkManager: () -> Unit,
+    onHistoryManager: () -> Unit
 ) {
     val tabButtonSize = 36.dp
-    val navButtonSize = 44.dp
-    val navIconSize = 24.dp
+    // 导航按钮从 44dp 收紧到 40dp，为新增的历史记录按钮腾出空间，避免挤压地址输入框
+    val navButtonSize = 40.dp
+    val navIconSize = 22.dp
 
     Row(
         modifier = Modifier
@@ -942,6 +1033,18 @@ private fun AddressBar(
             Icon(
                 Icons.Outlined.BookmarkBorder,
                 "书签管理",
+                modifier = Modifier.size(navIconSize)
+            )
+        }
+
+        // 历史记录管理按钮：打开历史记录面板（支持搜索、单删、批量删除、清空、重新打开）
+        IconButton(
+            onClick = onHistoryManager,
+            modifier = Modifier.size(navButtonSize)
+        ) {
+            Icon(
+                Icons.Default.History,
+                "历史记录",
                 modifier = Modifier.size(navIconSize)
             )
         }
@@ -1278,6 +1381,392 @@ private fun BookmarkManagerPanel(
                 }
             }
         )
+    }
+}
+
+// ==================== 历史记录管理面板 ====================
+
+/**
+ * 历史记录管理面板
+ * 提供：名称/地址模糊搜索、单条删除、多选批量删除、一键清空、点击打开、长按在新标签页打开
+ * @param history 当前展示的历史记录列表（已由 ViewModel 按搜索关键字过滤）
+ * @param query 搜索关键字（受控输入框的当前值）
+ * @param onQueryChange 搜索关键字变更回调
+ * @param onClose 关闭面板回调
+ * @param onItemClick 点击某条记录（在当前标签页打开）
+ * @param onItemDelete 删除单条记录
+ * @param onItemsDelete 批量删除记录
+ * @param onClearAll 清空全部记录
+ * @param onOpenInNewTab 在新标签页打开记录
+ */
+@Composable
+private fun HistoryManagerPanel(
+    history: List<HistoryEntity>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    onItemClick: (String) -> Unit,
+    onItemDelete: (Long) -> Unit,
+    onItemsDelete: (Set<Long>) -> Unit,
+    onClearAll: () -> Unit,
+    onOpenInNewTab: (String) -> Unit
+) {
+    // 多选模式开关
+    var isSelectionMode by remember { mutableStateOf(false) }
+    // 已选中的历史记录 ID 集合
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    // 批量删除确认弹窗显隐
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    // 清空全部确认弹窗显隐
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .fillMaxWidth(0.5f)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(12.dp)
+    ) {
+        // 标题栏
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "历史记录",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, "关闭")
+            }
+        }
+
+        // 搜索框：同时匹配标题与地址，输入即触发防抖查询
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            singleLine = true,
+            placeholder = { Text("搜索名称或地址") },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            trailingIcon = {
+                // 有输入内容时提供一键清除关键字的入口
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "清除搜索",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        )
+
+        // 操作栏（根据模式切换）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSelectionMode) {
+                // 多选模式：显示已选数量与全选操作
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "已选 ${selectedIds.size} 项",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            // 全部选中 / 取消全部选中
+                            selectedIds = if (selectedIds.size == history.size) {
+                                emptySet()
+                            } else {
+                                history.map { it.id }.toSet()
+                            }
+                        }
+                    ) {
+                        Text(
+                            if (selectedIds.size == history.size && history.isNotEmpty()) "取消全选" else "全选",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Row {
+                    TextButton(
+                        onClick = {
+                            isSelectionMode = false
+                            selectedIds = emptySet()
+                        }
+                    ) {
+                        Text("取消")
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { if (selectedIds.isNotEmpty()) showBatchDeleteConfirm = true },
+                        enabled = selectedIds.isNotEmpty()
+                    ) {
+                        Text(
+                            "删除",
+                            color = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                // 普通模式：提供多选与清空全部入口
+                TextButton(
+                    onClick = { isSelectionMode = true },
+                    enabled = history.isNotEmpty()
+                ) {
+                    Icon(
+                        Icons.Default.DeleteSweep,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("多选")
+                }
+                TextButton(
+                    onClick = { showClearAllConfirm = true },
+                    enabled = history.isNotEmpty()
+                ) {
+                    Icon(
+                        Icons.Default.DeleteSweep,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        "清空全部",
+                        color = if (history.isNotEmpty()) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // 历史记录列表
+        if (history.isNotEmpty()) {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(history, key = { it.id }) { item ->
+                    HistoryItem(
+                        history = item,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = selectedIds.contains(item.id),
+                        onClick = {
+                            if (isSelectionMode) {
+                                // 多选模式下点击切换选中状态
+                                selectedIds = if (selectedIds.contains(item.id)) {
+                                    selectedIds - item.id
+                                } else {
+                                    selectedIds + item.id
+                                }
+                            } else {
+                                onItemClick(item.url)
+                            }
+                        },
+                        onDelete = { onItemDelete(item.id) },
+                        onOpenInNewTab = { onOpenInNewTab(item.url) }
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    // 有搜索关键字时提示无匹配结果，否则提示暂无记录
+                    if (query.isNotBlank()) "没有匹配的历史记录" else "暂无历史记录",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    // 批量删除确认对话框
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("批量删除历史记录") },
+            text = { Text("确定删除选中的 ${selectedIds.size} 条历史记录？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onItemsDelete(selectedIds)
+                    // 删除后退出多选模式并清空选中状态
+                    selectedIds = emptySet()
+                    isSelectionMode = false
+                    showBatchDeleteConfirm = false
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 清空全部确认对话框
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            title = { Text("清空历史记录") },
+            text = { Text("确定清空全部历史记录？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearAll()
+                    selectedIds = emptySet()
+                    isSelectionMode = false
+                    showClearAllConfirm = false
+                }) {
+                    Text("清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+/**
+ * 历史记录列表项
+ * @param history 单条历史记录数据
+ * @param isSelectionMode 是否处于多选模式（显示复选框）
+ * @param isSelected 当前项是否被选中
+ * @param onClick 点击回调（普通模式打开页面，多选模式切换选中）
+ * @param onDelete 单条删除回调
+ * @param onOpenInNewTab 在新标签页打开回调
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HistoryItem(
+    history: HistoryEntity,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenInNewTab: () -> Unit
+) {
+    var showContextMenu by remember { mutableStateOf(false) }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceVariant
+                )
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { if (!isSelectionMode) showContextMenu = true }
+                )
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 多选模式下显示复选框
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                // 页面标题（为空时直接展示地址，避免出现两条完全相同的文本）
+                Text(
+                    history.title.ifBlank { history.url },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                // 有标题时才单独展示地址，避免与标题重复
+                if (history.title.isNotBlank()) {
+                    Text(
+                        history.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                        else MaterialTheme.colorScheme.outline
+                    )
+                }
+                // 访问时间，便于用户按时间辨认记录
+                Text(
+                    formatHistoryTime(history.visitedAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+
+            // 单条删除按钮（非多选模式时显示）
+            if (!isSelectionMode) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        "删除该记录",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        // 长按弹出菜单：在新标签页打开
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("在新标签页打开") },
+                onClick = {
+                    showContextMenu = false
+                    onOpenInNewTab()
+                }
+            )
+        }
+    }
+}
+
+/**
+ * 把历史记录的访问时间戳格式化为「月-日 时:分」
+ * @param timestamp 毫秒时间戳
+ */
+private fun formatHistoryTime(timestamp: Long): String {
+    return try {
+        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(timestamp)
+    } catch (e: Exception) {
+        ""
     }
 }
 
@@ -2263,9 +2752,10 @@ private fun createWebView(
                 if (tabId == viewModel.state.value.activeTabId) {
                     view.visibility = android.view.View.VISIBLE
                 }
+                // 先同步页面标题，再回调加载完成：onPageFinished 会用当前标题写入历史记录
+                view.title?.let { viewModel.onPageTitleChanged(it, tabId) }
                 url?.let { viewModel.onPageFinished(it, tabId) }
                 viewModel.updateNavigationState(view.canGoBack(), view.canGoForward(), tabId)
-                view.title?.let { viewModel.onPageTitleChanged(it, tabId) }
                 if (snifferScript.isNotEmpty()) {
                     view.evaluateJavascript(snifferScript, null)
                     val currentMode = viewModel.state.value.sniffMode

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.catcatch.data.local.AppPreferences
 import com.catcatch.data.local.BookmarkDao
 import com.catcatch.data.local.BookmarkEntity
+import com.catcatch.data.local.HistoryDao
+import com.catcatch.data.local.HistoryEntity
 import com.catcatch.data.remote.M3U8Parser
 import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
@@ -20,11 +22,15 @@ import com.catcatch.ui.browser.model.Variant
 import com.catcatch.ui.browser.model.formatDuration
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -69,6 +75,8 @@ data class BrowserState(
     val mode: BrowserMode = BrowserMode.NEW_TAB,
     val isTabManagerOpen: Boolean = false,
     val isBookmarkManagerOpen: Boolean = false,
+    // 历史记录管理面板是否打开
+    val isHistoryManagerOpen: Boolean = false,
     val isSnifferPanelOpen: Boolean = false,
     val sniffMode: SniffMode = SniffMode.AUTO,
     val siteConfig: SiteConfig? = null,
@@ -127,11 +135,14 @@ data class BrowserState(
 /**
  * 浏览器 ViewModel
  */
+// debounce 与 flatMapLatest 属于实验性 API，需显式声明以支持历史记录搜索的防抖查询
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class BrowserViewModel @Inject constructor(
     private val repository: DownloadRepository,
     private val settingsRepository: SettingsRepository,
     private val bookmarkDao: BookmarkDao,
+    private val historyDao: HistoryDao,
     private val okHttpClient: OkHttpClient,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
@@ -142,10 +153,20 @@ class BrowserViewModel @Inject constructor(
     private val _bookmarks = MutableStateFlow<List<BookmarkEntity>>(emptyList())
     val bookmarks: StateFlow<List<BookmarkEntity>> = _bookmarks.asStateFlow()
 
+    // 历史记录列表（全部记录，供历史管理面板展示）
+    private val _history = MutableStateFlow<List<HistoryEntity>>(emptyList())
+    val history: StateFlow<List<HistoryEntity>> = _history.asStateFlow()
+
+    // 历史记录搜索关键字：空字符串表示不过滤，非空时按标题/地址模糊匹配
+    private val _historyQuery = MutableStateFlow("")
+    val historyQuery: StateFlow<String> = _historyQuery.asStateFlow()
+
     private val m3u8Parser = M3U8Parser(okHttpClient)
     private var minVideoDuration = AppPreferences.DEFAULT_MIN_VIDEO_DURATION
     // 是否按页面标题命名下载文件（由设置页开关控制，默认开启）
     private var nameByPageTitle = AppPreferences.DEFAULT_NAME_BY_PAGE_TITLE
+    // 是否在每次页面加载前清空上一次嗅探结果（由设置页开关控制，默认关闭即保持现状）
+    private var clearSniffOnPageLoad = AppPreferences.DEFAULT_CLEAR_SNIFF_ON_PAGE_LOAD
     private val capturedUrls = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
     // 防止 shouldInterceptRequest 高频调用导致主线程过载
     private val sniffThrottle = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -221,6 +242,29 @@ class BrowserViewModel @Inject constructor(
             settingsRepository.nameByPageTitle.collect { enabled ->
                 nameByPageTitle = enabled
             }
+        }
+        // 订阅「页面加载前清空嗅探结果」开关，供 onPageStarted 决定是否清空上一轮结果
+        viewModelScope.launch {
+            settingsRepository.clearSniffOnPageLoad.collect { enabled ->
+                clearSniffOnPageLoad = enabled
+            }
+        }
+        // 历史记录列表订阅：关键字为空时展示全部，非空时按标题/地址模糊匹配
+        // 使用防抖避免每输入一个字符就触发一次数据库查询
+        viewModelScope.launch {
+            _historyQuery
+                .debounce(HISTORY_SEARCH_DEBOUNCE_MS)
+                .flatMapLatest { keyword ->
+                    val trimmed = keyword.trim()
+                    if (trimmed.isEmpty()) {
+                        historyDao.getAll()
+                    } else {
+                        historyDao.search("%$trimmed%")
+                    }
+                }
+                .collect { list ->
+                    _history.value = list
+                }
         }
         // 订阅全局裁剪设置，供嗅探弹窗展示"跟随全局"的实际生效值
         viewModelScope.launch {
@@ -475,6 +519,104 @@ class BrowserViewModel @Inject constructor(
         closeBookmarkManager()
     }
 
+    // ==================== 历史记录管理 ====================
+
+    /**
+     * 打开/关闭历史记录管理面板
+     */
+    fun toggleHistoryManager() {
+        _state.update { it.copy(isHistoryManagerOpen = !it.isHistoryManagerOpen) }
+    }
+
+    /**
+     * 关闭历史记录管理面板
+     */
+    fun closeHistoryManager() {
+        _state.update { it.copy(isHistoryManagerOpen = false) }
+    }
+
+    /**
+     * 更新历史记录搜索关键字
+     * 关键字会在防抖后触发数据库模糊查询（同时匹配标题与地址）
+     * @param keyword 用户输入的搜索内容，空字符串表示恢复展示全部记录
+     */
+    fun setHistoryQuery(keyword: String) {
+        _historyQuery.value = keyword
+    }
+
+    /**
+     * 记录一次页面访问
+     * 仅记录 http/https 地址，同一地址重复访问时更新访问时间与标题（由 REPLACE 策略保证）
+     * @param url 页面地址
+     * @param title 页面标题，为空时回退展示地址
+     */
+    fun recordHistory(url: String, title: String) {
+        // 过滤非网页地址（about:blank、file:// 等），避免污染历史列表
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        viewModelScope.launch {
+            try {
+                // 标题可能为空（页面尚未上报标题），此处保留空字符串，由界面层用地址兜底展示
+                historyDao.upsert(
+                    HistoryEntity(
+                        url = url,
+                        title = title.trim().take(MAX_TITLE_LENGTH),
+                        visitedAt = System.currentTimeMillis()
+                    )
+                )
+                // 超出上限时裁剪最旧记录，保证历史表体积可控
+                if (historyDao.count() > MAX_HISTORY_COUNT) {
+                    historyDao.trimTo(MAX_HISTORY_COUNT)
+                }
+            } catch (_: Exception) {
+                // 历史记录写入失败不影响正常浏览，静默忽略
+            }
+        }
+    }
+
+    /**
+     * 删除单条历史记录
+     * @param id 历史记录主键
+     */
+    fun deleteHistory(id: Long) {
+        viewModelScope.launch { historyDao.deleteById(id) }
+    }
+
+    /**
+     * 批量删除历史记录
+     * @param ids 选中的历史记录主键集合
+     */
+    fun deleteSelectedHistory(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch { historyDao.deleteByIds(ids.toList()) }
+    }
+
+    /**
+     * 清空全部历史记录
+     */
+    fun clearHistory() {
+        viewModelScope.launch { historyDao.clearAll() }
+    }
+
+    /**
+     * 在当前标签页打开历史记录
+     * @param url 目标地址
+     */
+    fun openHistoryInCurrentTab(url: String) {
+        loadUrl(url)
+        closeHistoryManager()
+    }
+
+    /**
+     * 在新标签页打开历史记录
+     * 复用 openLinkInNewTab 的流程：新建标签后加载目标地址
+     * @param url 目标地址
+     */
+    fun openHistoryInNewTab(url: String) {
+        newTab()
+        loadUrl(url)
+        closeHistoryManager()
+    }
+
     // ==================== URL 和导航 ====================
 
     fun loadUrl(url: String) {
@@ -554,12 +696,37 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 页面开始加载回调
+     * 若设置页开启了「页面加载前清空嗅探结果」，则在新页面开始时清空该标签已有的嗅探列表，
+     * 避免上一次页面的结果与新页面的结果混在一起；未开启时保持原有行为不做清空
+     * @param url 即将加载的页面地址
+     * @param tabId 所属标签页，为空表示当前活跃标签
+     */
     fun onPageStarted(url: String, tabId: String? = null) {
+        // 按配置决定是否清空上一轮嗅探结果（默认关闭，保持现状）
+        if (clearSniffOnPageLoad) {
+            clearSniffedLinks(tabId)
+        }
         updateActiveTab(tabId) { it.copy(isLoading = true) }
     }
 
+    /**
+     * 页面加载完成回调
+     * 刷新加载状态、书签状态，并写入浏览器历史记录
+     * @param url 页面地址
+     * @param tabId 所属标签页，为空表示当前活跃标签
+     */
     fun onPageFinished(url: String, tabId: String? = null) {
+        val targetId = tabId ?: _state.value.activeTabId
+        // 取该标签当前标题用于历史记录，标题可能由 onPageTitleChanged 先行写入
+        // 默认占位标题「新标签页」不视为有效标题，避免历史记录出现无意义的标题
+        val title = _state.value.tabs.find { it.id == targetId }?.title
+            ?.takeUnless { it.isBlank() || it == DEFAULT_TAB_TITLE }
+            .orEmpty()
         updateActiveTab(tabId) { it.copy(isLoading = false, url = url) }
+        // 写入历史记录（仅 http/https 地址，内部已做过滤）
+        recordHistory(url, title)
         viewModelScope.launch {
             val isBookmarked = bookmarkDao.existsByUrl(url)
             updateActiveTab(tabId) { it.copy(isBookmarked = isBookmarked) }
@@ -1124,9 +1291,29 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
-    fun clearSniffedLinks() {
-        getCapturedUrls(_state.value.activeTabId).clear()
-        updateActiveTab { it.copy(sniffedLinks = emptyList(), sniffState = SniffState.IDLE, sniffProgress = "") }
+    /**
+     * 一键清空当前标签页的全部嗅探结果
+     * 同时清空已捕获 URL 集合与嗅探节流记录，保证清空后同一批地址可以立即重新嗅探
+     * 并重置嗅探状态与失败提示，避免界面残留上一次的进度或错误信息
+     * @param tabId 目标标签页，为空时作用于当前活跃标签
+     */
+    fun clearSniffedLinks(tabId: String? = null) {
+        val targetTabId = tabId ?: _state.value.activeTabId
+        // 先取出该标签已捕获的地址，用于同步清理对应的节流时间戳
+        val captured = getCapturedUrls(targetTabId)
+        val capturedSnapshot = captured.toSet()
+        // 清空已捕获集合，否则相同 URL 会被去重逻辑拦截而无法重新嗅探
+        captured.clear()
+        // 清理这些地址的节流记录，避免 3 秒内不重复处理的限制继续生效
+        sniffThrottle.keys.removeAll(capturedSnapshot)
+        updateActiveTab(targetTabId) {
+            it.copy(
+                sniffedLinks = emptyList(),
+                sniffState = SniffState.IDLE,
+                sniffProgress = "",
+                sniffFailureReason = ""
+            )
+        }
     }
 
     /**
@@ -1451,5 +1638,11 @@ class BrowserViewModel @Inject constructor(
     companion object {
         private const val MAX_TITLE_LENGTH = 50
         private const val SNIFF_THROTTLE_MS = 3000L // 同一 URL 3 秒内不重复处理
+        // 历史记录搜索防抖间隔（毫秒），避免每次输入都触发数据库查询
+        private const val HISTORY_SEARCH_DEBOUNCE_MS = 300L
+        // 历史记录最大保留条数，超出后自动裁剪最旧记录，防止数据库无限膨胀
+        private const val MAX_HISTORY_COUNT = 1000
+        // 新标签页的默认占位标题，写入历史记录时需过滤
+        private const val DEFAULT_TAB_TITLE = "新标签页"
     }
 }

@@ -96,6 +96,15 @@ class SettingsRepository(
         it[AppPreferences.CREATE_NOMEDIA] ?: AppPreferences.DEFAULT_CREATE_NOMEDIA
     }
 
+    /**
+     * 是否在每次页面加载前清空上一次的嗅探结果
+     * true = 每次页面开始加载时清空当前标签的嗅探列表（避免新旧结果混在一起）
+     * false = 保持现有行为，页面加载不影响已嗅探到的结果
+     */
+    val clearSniffOnPageLoad: Flow<Boolean> = dataStore.data.map {
+        it[AppPreferences.CLEAR_SNIFF_ON_PAGE_LOAD] ?: AppPreferences.DEFAULT_CLEAR_SNIFF_ON_PAGE_LOAD
+    }
+
     suspend fun setDownloadDir(value: String) {
         dataStore.edit { it[AppPreferences.DOWNLOAD_DIR] = value }
     }
@@ -188,5 +197,13 @@ class SettingsRepository(
      */
     suspend fun setCreateNoMedia(value: Boolean) {
         dataStore.edit { it[AppPreferences.CREATE_NOMEDIA] = value }
+    }
+
+    /**
+     * 设置「页面加载前清空上一次嗅探结果」开关
+     * @param value true 表示每次页面开始加载时清空嗅探列表，false 表示保留
+     */
+    suspend fun setClearSniffOnPageLoad(value: Boolean) {
+        dataStore.edit { it[AppPreferences.CLEAR_SNIFF_ON_PAGE_LOAD] = value }
     }
 }
