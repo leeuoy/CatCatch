@@ -494,8 +494,11 @@ fun BrowserScreen(
                 },
                 onBack = { viewModel.goBack() },
                 onForward = { viewModel.goForward() },
-                // 刷新：直接用地址栏当前文本重新加载，避免"刷新后跳到了别的地址"
-                onRefresh = { viewModel.loadUrl(localUrl) },
+                // 刷新：直接让 WebView 重新加载当前页面。
+                // 这里刻意不调用 loadUrl(localUrl)：当地址栏文本与当前地址一致时，
+                // loadUrl 只会把 isLoading 置为 true，而驱动加载的 key（activeTabId + url）并未变化，
+                // WebView 不会真正重新加载，界面就会一直停在转圈状态直到看门狗超时。
+                onRefresh = { viewModel.reloadCurrentPage() },
                 onTabManager = viewModel::toggleTabManager,
                 onBookmark = { viewModel.toggleBookmark() },
                 onBookmarkManager = { viewModel.toggleBookmarkManager() },
@@ -821,7 +824,7 @@ fun BrowserScreen(
                             )
                     )
 
-                    // 右侧历史记录面板（宽度 50%）
+                    // 右侧历史记录面板（宽度 75%）
                     // 回调分成"当前标签打开"与"新标签打开"两类：
                     // 用户浏览历史时的常见诉求是"回到刚才那页"（当前标签）与"对照两页"（新标签）
                     HistoryManagerPanel(
@@ -1717,18 +1720,23 @@ private fun HistoryManagerPanel(
     // 清空全部确认弹窗显隐
     var showClearAllConfirm by remember { mutableStateOf(false) }
 
-    // 与书签面板保持一致的 50% 宽度布局，保证两个面板视觉上成对、切换时不突兀
+    // 历史面板单独加宽到 75%：
+    // 历史条目要同时展示「标题 + 地址 + 访问时间」三项信息，
+    // 原先固定 50% 时文本被频繁截断、头部控件也被挤压成多行，可读性很差
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .fillMaxWidth(0.5f)
+            .fillMaxWidth(0.75f)
             .background(MaterialTheme.colorScheme.surface)
             .padding(12.dp)
     ) {
-        // 标题栏
+        // 标题 + 搜索 + 关闭：三者合并为同一行
+        // 设计动机：此前是「标题独占一行 → 搜索框独占一行 → 操作栏再占一行」的三段式头部，
+        // 在面板中显得又高又空，真正能展示记录的纵向空间被压缩得很厉害。
+        // 把搜索框并入标题行后，头部少一整行；搜索框高度固定 40dp 且与两侧控件垂直居中，
+        // 保证三者严格处在同一行，不会再出现「搜索框被挤高、跑到下一行」的问题。
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -1736,40 +1744,79 @@ private fun HistoryManagerPanel(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, "关闭")
-            }
-        }
 
-        // 搜索框：同时匹配标题与地址，输入即触发防抖查询
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            singleLine = true,
-            placeholder = { Text("搜索名称或地址") },
-            leadingIcon = {
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // 紧凑搜索框：同时匹配标题与地址，输入即触发防抖查询
+            // 用 BasicTextField 自绘胶囊造型而非 OutlinedTextField：
+            // OutlinedTextField 自带最小高度（约 56dp）与内边距，无法与 40dp 的图标按钮同高，
+            // 这正是「搜索框比同行控件高一截」的根源
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     Icons.Default.Search,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            },
-            trailingIcon = {
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    // 搜索语义的键盘动作：软键盘右下角显示「搜索」，符合用户预期
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            // 手写占位符：BasicTextField 不支持 placeholder 参数
+                            if (query.isEmpty()) {
+                                Text(
+                                    "搜索名称或地址",
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
+
                 // 有输入内容时提供一键清除关键字的入口
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
+                    IconButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.size(24.dp)
+                    ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "清除搜索",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
-        )
+
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, "关闭")
+            }
+        }
 
         // 操作栏（根据模式切换）
         Row(
@@ -2037,18 +2084,23 @@ private fun HistoryItem(
                         else MaterialTheme.colorScheme.outline
                     )
                 }
-                // 访问时间，便于用户按时间辨认记录
-                Text(
-                    formatHistoryTime(history.visitedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
             }
+
+            // 访问时间移到右侧与删除按钮同行
+            // 原先时间独占第三行，每条记录高度被撑到三行，一屏只能看到五六条；
+            // 移到右侧后高度收敛为两行，信息密度明显提升，同时时间与操作按钮形成右侧信息簇，视觉更整齐
+            Text(
+                formatHistoryTime(history.visitedAt),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                else MaterialTheme.colorScheme.outline
+            )
 
             // 单条删除按钮（非多选模式时显示）
             // 多选模式下隐藏：此时整行点击是"勾选"，若同时出现删除按钮，
             // 用户容易误点导致单条被直接删除（没有二次确认）
             if (!isSelectionMode) {
+                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = onDelete,
                     modifier = Modifier.size(32.dp)
@@ -2884,6 +2936,17 @@ private fun CatCatchWebView(
         }
     }
 
+    // 记录上一次已应用到容器的「结构签名」
+    // 为什么需要它：AndroidView 的 update 块在任意一次重组中都会执行，
+    // 而本组件频繁因地址栏输入、加载态、嗅探进度等变化而重组，
+    // 若每次都完整跑一遍「创建 WebView → 遍历可见性 → 置顶 → 清理」，
+    // 就会在主线程产生大量无意义的布局计算（bringChildToFront 会触发 requestLayout）。
+    // 用签名比对后，只有真正影响子视图结构的因素（标签集合、活跃标签、加载态）变化时才执行。
+    // 这里刻意用 AtomicReference 而不是 mutableStateOf：
+    // update 块本身处在组合阶段，若读写 Snapshot 状态会反过来触发新的重组，
+    // 用普通引用容器可以只做「记忆」而不参与快照系统。
+    val lastAppliedKey = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
+
     // 容器 + 子视图管理
     AndroidView(
         // factory 创建一个纯容器：所有 WebView 都在 update 中按需挂载
@@ -2898,6 +2961,20 @@ private fun CatCatchWebView(
         modifier = Modifier.fillMaxSize(),
         update = { container ->
             val tabIds = tabs.map { it.id }.toSet()
+
+            // 结构签名：标签 ID + 是否已导航 + 活跃标签 + 活跃标签加载态
+            // 这四项决定了 WebView 的增删、可见性与层级顺序，其余状态变化不影响容器结构
+            val activeTab = tabs.find { it.id == activeTabId }
+            val structureKey = buildString {
+                tabs.forEach { append(it.id).append(':').append(it.url.isNotEmpty()).append(';') }
+                append('|').append(activeTabId)
+                append('|').append(activeTab?.isLoading == true)
+            }
+            if (structureKey == lastAppliedKey.get()) {
+                // 结构未变化：直接返回，避免重复创建/遍历/置顶带来的主线程开销
+                return@AndroidView
+            }
+            lastAppliedKey.set(structureKey)
 
             // 步骤一：为新增的标签创建 WebView
             // 判断条件里的 tab.url.isNotEmpty()：新标签页（还没输入地址）不需要创建 WebView，
@@ -2916,7 +2993,6 @@ private fun CatCatchWebView(
             // - 非活跃标签 → GONE（不参与布局与绘制，彻底省电省算力）
             // - 活跃且加载中 → INVISIBLE（占位但不绘制，由 Compose 层的加载遮罩接管显示）
             // - 活跃且加载完成 → VISIBLE
-            val activeTab = tabs.find { it.id == activeTabId }
             for ((id, view) in webViews) {
                 val desiredVisibility = when {
                     id != activeTabId -> android.view.View.GONE
@@ -2928,7 +3004,8 @@ private fun CatCatchWebView(
                     view.visibility = desiredVisibility
                 }
                 // 活跃标签置顶：确保它绘制在所有兄弟 View 之上，不被残留层遮挡
-                if (id == activeTabId) {
+                // 同样只在层级确实不对时才调用，bringChildToFront 会触发一次布局
+                if (id == activeTabId && container.indexOfChild(view) != container.childCount - 1) {
                     container.bringChildToFront(view)
                 }
             }
@@ -3227,6 +3304,12 @@ private fun createWebView(
                 // 用 siteConfig?.blockAds != false 表达"未配置时默认开启"的语义
                 if (viewModel.state.value.siteConfig?.blockAds != false && SiteConfigs.isAdUrl(requestUrl)) {
                     viewModel.addLog("拦截广告: ${requestUrl.take(50)}...")
+                    // 拦截的是主框架导航时，这次导航被整体取消，WebView 不会再产生加载回调：
+                    // 若此时界面正处于加载态（例如刚点了广告链接触发了 onPageStarted），
+                    // 没有这段兜底就会一直停在「页面加载中」的转圈上
+                    if (request.isForMainFrame) {
+                        viewModel.onPageLoadFailed(tabId)
+                    }
                     return true
                 }
                 return false
@@ -3244,6 +3327,11 @@ private fun createWebView(
                 if (viewModel.state.value.sslStrictMode) {
                     viewModel.addLog("[SSL] 证书错误，已拦截: ${error.url?.take(80)}")
                     handler.cancel()
+                    // 严格模式拦截后必须主动解除加载态：
+                    // cancel() 会中断这次加载，但部分机型/部分证书错误下 WebView 不会再回调
+                    // onReceivedError 或 onPageFinished，isLoading 就会一直保持为 true，
+                    // 界面停留在「页面加载中」的转圈上，用户既看不到内容也看不到错误提示。
+                    viewModel.onPageLoadFailed(tabId)
                 } else {
                     viewModel.addLog("[SSL] 证书错误，已忽略: ${error.url?.take(80)}")
                     handler.proceed()
@@ -3260,6 +3348,8 @@ private fun createWebView(
             ) {
                 if (request.isForMainFrame) {
                     viewModel.addLog("[错误] ${error.errorCode}: ${error.description} | ${request.url?.toString()?.take(80)}")
+                    // 主框架加载失败：立即解除加载态，避免用户面对一个永远转圈的界面
+                    viewModel.onPageLoadFailed(tabId)
                 }
             }
 
@@ -3289,6 +3379,27 @@ private fun createWebView(
                 // 解决 HLS.js 的 M3U8 请求在 sniffer.js 完整注入前就已完成的问题
                 // 关键点：onPageStarted 时页面尚未开始执行自身脚本，此刻注入能保证 hook 一定先于页面代码生效
                 view.evaluateJavascript(EARLY_INTERCEPTOR_SCRIPT, null)
+            }
+
+            /**
+             * 页面内容首帧提交显示回调
+             *
+             * 这是「用户已经能看到页面」的可靠信号，比 onPageFinished 更早也更稳定：
+             * onPageFinished 必须等所有子资源（图片、埋点、长连接请求）全部结束才触发，
+             * 一旦站点存在永不返回的请求，该回调可能永远不来，界面就会一直停在加载遮罩上。
+             * 因此这里一旦收到「内容已可见」，就立即解除加载态并让 WebView 变为可见。
+             *
+             * 注意仍然要判断是否为活跃标签：后台标签提交内容时不能抢走可见性，
+             * 否则用户会看到后台页面覆盖当前正在浏览的页面。
+             */
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                super.onPageCommitVisible(view, url)
+                // 仅活跃标签需要接管可见性；后台标签保持 INVISIBLE，等被切换时再显示
+                if (tabId == viewModel.state.value.activeTabId) {
+                    view.visibility = android.view.View.VISIBLE
+                }
+                // 无论前后台都同步加载态：内容已可见就不该再显示加载遮罩
+                viewModel.onPageCommitVisible(url, tabId)
             }
 
             /**

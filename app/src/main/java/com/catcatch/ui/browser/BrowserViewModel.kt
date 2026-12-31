@@ -108,7 +108,6 @@ enum class SniffState {
  * @property sniffMode 当前使用的嗅探模式
  * @property siteConfig 当前网址命中的站点专属配置（如特定站点的嗅探策略、广告规则）
  * @property sslStrictMode SSL 严格模式，关闭时允许忽略证书错误
- * @property logs 嗅探过程日志（仅保留最近 100 条，用于排查嗅探失败原因）
  * @property success 一次性成功提示，展示后需调用 clearSuccess 清除
  * @property error 一次性错误提示，展示后需调用 clearError 清除
  * @property linkContextMenuUrl 长按链接后需要弹出上下文菜单的目标地址，null 表示无菜单
@@ -127,7 +126,6 @@ data class BrowserState(
     val sniffMode: SniffMode = SniffMode.AUTO,
     val siteConfig: SiteConfig? = null,
     val sslStrictMode: Boolean = true,
-    val logs: List<String> = emptyList(),
     val success: String? = null,
     val error: String? = null,
     val linkContextMenuUrl: String? = null,
@@ -230,6 +228,16 @@ class BrowserViewModel @Inject constructor(
     private val _state = MutableStateFlow(BrowserState())
     val state: StateFlow<BrowserState> = _state.asStateFlow()
 
+    /**
+     * 调试日志流（与主状态分离）
+     *
+     * 日志的产生频率远高于其他状态（嗅探期间每秒可能数十条），
+     * 单独成流后，日志更新不会让订阅 [state] 的浏览器主界面发生重组，
+     * 只有真正需要展示日志的界面（如日志面板）才会因日志变化而刷新。
+     */
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+
     /** 书签列表：由 DAO 的 Flow 直接驱动，保证数据库变更能实时反映到界面 */
     private val _bookmarks = MutableStateFlow<List<BookmarkEntity>>(emptyList())
     val bookmarks: StateFlow<List<BookmarkEntity>> = _bookmarks.asStateFlow()
@@ -272,6 +280,15 @@ class BrowserViewModel @Inject constructor(
      * 因此对同一 URL 设置 [SNIFF_THROTTLE_MS] 的冷却窗口。
      */
     private val sniffThrottle = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 加载看门狗协程表：按标签 ID 记录当前的超时定时任务
+     *
+     * 作用是在 WebView 回调缺失（onPageFinished 未触发）时兜底解除加载态，
+     * 避免界面永久停留在「页面加载中」的转圈状态。
+     * 每个标签同时最多只保留一个定时任务，新加载周期会覆盖旧任务。
+     */
+    private val loadingWatchdogJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     /**
      * 判断某个 URL 当前是否允许进入嗅探流程（节流判定）
@@ -343,6 +360,26 @@ class BrowserViewModel @Inject constructor(
     /** 前进一页：仅发出指令，实际导航由 UI 层的 WebView 执行 */
     fun goForward() {
         webviewAction?.invoke("forward")
+    }
+
+    /**
+     * 重新加载当前页面（下拉刷新 / 刷新按钮 / 重复输入同一地址的统一入口）
+     *
+     * 为什么不直接复用 [loadUrl]：
+     * loadUrl 会把标签的 url 改成目标地址，而界面侧是依据「activeTabId + url」这个 key
+     * 去驱动 WebView 加载的。当地址与当前页面完全一致时 key 没有变化，
+     * WebView 收不到任何加载指令，但 loadUrl 已经把 isLoading 置为 true，
+     * 结果就是进度条与遮罩一直挂着，直到看门狗 15 秒超时才恢复 —— 也就是用户看到的「一直转圈」。
+     * 因此这里改为直接向 WebView 下发 reload 指令，由 WebView 自己产生 onPageStarted 回调，
+     * 加载态与看门狗都由正常回调链路来收敛。
+     */
+    fun reloadCurrentPage() {
+        // 新标签页没有真实页面，刷新无意义
+        if (_state.value.currentUrl.isBlank()) return
+        // 先进入加载态并启动看门狗：reload 同样可能因为页面挂起而不回调 onPageFinished
+        updateActiveTab { tab -> if (tab.isLoading) tab else tab.copy(isLoading = true) }
+        startLoadingWatchdog()
+        webviewAction?.invoke("reload")
     }
 
     init {
@@ -532,6 +569,9 @@ class BrowserViewModel @Inject constructor(
         }
         // 清除该标签的去重集合，防止长期运行后内存中堆积无效条目
         capturedUrls.remove(tabId)
+        // 同时取消该标签的加载看门狗：标签已销毁，定时任务再改写状态没有任何意义，
+        // 留着只会持续占用一个协程
+        loadingWatchdogJobs.remove(tabId)?.cancel()
     }
 
     /**
@@ -552,14 +592,23 @@ class BrowserViewModel @Inject constructor(
         }
         // 全部标签关闭，去重集合整体失效，直接清空
         capturedUrls.clear()
+        // 同步取消全部加载看门狗：所有标签都已销毁，残留的定时任务只会白白唤醒
+        loadingWatchdogJobs.values.forEach { it.cancel() }
+        loadingWatchdogJobs.clear()
     }
 
     /**
      * 切换到指定标签页
      *
-     * 若目标标签已经有地址（即非空白页），主动把 isLoading 置为 true：
-     * 切回旧标签时 WebView 需要重新附着并重建页面内容，
-     * 提前显示加载遮罩可以避免用户看到一片白屏的错觉。
+     * 不再强制把目标标签的 isLoading 置为 true：
+     * 早期实现为了「避免切回时看到白屏」而主动进入加载态，但这会引入一个严重问题——
+     * 切换标签并不会重新加载页面（WebView 实例与页面内容都还在），
+     * 因此不会产生新的 onPageStarted/onPageFinished 回调，
+     * 被强制置为 true 的 isLoading 没有任何回调可以把它重置回 false，
+     * 界面就会永久停留在「页面加载中」的转圈状态。
+     * 现在改为完全依赖标签自身的真实加载状态：
+     * - 该标签确实还在加载 → 它自己的 onPageStarted 已经置过 isLoading=true，遮罩照常显示；
+     * - 该标签早已加载完成 → 页面内容仍在 WebView 中，直接显示即可，不需要任何遮罩。
      *
      * 同时收起标签管理面板与嗅探面板，因为这两个面板都与「当前标签」强相关，
      * 切换后继续展开会展示旧标签的数据，容易造成误操作。
@@ -569,14 +618,7 @@ class BrowserViewModel @Inject constructor(
     fun switchTab(tabId: String) {
         _state.update { state ->
             val tab = state.tabs.find { it.id == tabId } ?: return@update state
-            // 切换到浏览标签时标记加载中，确保加载遮罩立即显示，避免白屏
-            val updatedTabs = if (!tab.isNewTab && tab.url.isNotEmpty()) {
-                state.tabs.map { if (it.id == tabId) it.copy(isLoading = true) else it }
-            } else {
-                state.tabs
-            }
             state.copy(
-                tabs = updatedTabs,
                 activeTabId = tabId,
                 // 依据目标标签是否为空白页决定模式
                 mode = if (tab.isNewTab) BrowserMode.NEW_TAB else BrowserMode.BROWSING,
@@ -917,8 +959,18 @@ class BrowserViewModel @Inject constructor(
             url
         }
 
+        // 目标地址与当前页面完全一致时，走「重新加载」而不是走「导航」：
+        // 导航路径会改写 url 但值不变，驱动 WebView 的 key 也就不会变化，
+        // WebView 不会收到加载指令，isLoading 却已被置为 true，界面会一直转圈。
+        if (finalUrl == _state.value.currentUrl) {
+            reloadCurrentPage()
+            return
+        }
+
         // 新页面开始，清空该标签的去重集合，允许新页面重新捕获相同地址
         getCapturedUrls(_state.value.activeTabId).clear()
+        // 清空上一页面的调试日志：日志按页面隔离，避免不同页面的记录混在一起
+        clearLogs()
 
         _state.update { state ->
             val updatedTabs = state.tabs.map { tab ->
@@ -939,10 +991,14 @@ class BrowserViewModel @Inject constructor(
             state.copy(
                 tabs = updatedTabs,
                 mode = BrowserMode.BROWSING,
-                logs = emptyList(),                                  // 日志按页面隔离
                 siteConfig = SiteConfigs.getConfig(finalUrl)         // 匹配站点专属配置
             )
         }
+
+        // 主动进入加载态后同样需要看门狗兜底：
+        // 若 WebView 因地址非法、被系统拦截等原因完全没有产生回调，
+        // 没有看门狗的话这里设置的 isLoading=true 将永远无法被重置
+        startLoadingWatchdog()
 
         // 查找域名对应的嗅探模式绑定
         // 优先级：书签绑定 > 站点配置 > 全局设置（保留当前模式）
@@ -980,10 +1036,14 @@ class BrowserViewModel @Inject constructor(
      * 这一行为符合「主页只是导航入口」的定位。
      */
     fun goHome() {
+        // 回主页意味着放弃当前页面的加载流程：
+        // 必须取消看门狗并清掉加载态，否则当前页面若正在加载，
+        // 被遗留下来的 isLoading=true 会让顶部进度条与遮罩在新标签页上继续存在
+        cancelLoadingWatchdog()
         _state.update { state ->
             val updatedTabs = state.tabs.map { tab ->
                 if (tab.id == state.activeTabId) {
-                    tab.copy(url = "", title = "新标签页")
+                    tab.copy(url = "", title = "新标签页", isLoading = false)
                 } else {
                     tab
                 }
@@ -1007,7 +1067,36 @@ class BrowserViewModel @Inject constructor(
         if (clearSniffOnPageLoad) {
             clearSniffedLinks(tabId)
         }
-        updateActiveTab(tabId) { it.copy(isLoading = true) }
+        updateActiveTab(tabId) { tab ->
+            // 已处于加载态时原样返回：重定向链会连续触发多次 onPageStarted，
+            // 若每次都 copy 出新实例，顶部进度条与遮罩会被反复重建
+            if (tab.isLoading) tab else tab.copy(isLoading = true)
+        }
+        // 启动加载看门狗：保证任何异常情况下加载态都能收敛，不会一直转圈
+        startLoadingWatchdog(tabId)
+    }
+
+    /**
+     * 页面内容开始可见回调（onPageCommitVisible 的转发入口）
+     *
+     * 这是比 onPageFinished 更可靠的「用户已能看到页面」信号：
+     * - onPageCommitVisible 在主框架首帧提交绘制时触发，此时页面内容已可见；
+     * - onPageFinished 要等所有子资源（含埋点、图片、长时间挂起的请求）都结束才触发，
+     *   部分站点（尤其是挂长连接或埋点永不返回的站点）会迟迟不触发，
+     *   导致顶部进度条与加载遮罩一直停留在「加载中」。
+     * 因此这里把它作为「提前解除加载态」的入口：只要页面已经可见，
+     * 就不该再让用户看到整屏加载遮罩，后续的 onPageFinished 仍会照常刷新导航态与历史记录。
+     *
+     * @param url 已提交显示的页面地址
+     * @param tabId 所属标签，null 表示当前活跃标签
+     */
+    fun onPageCommitVisible(url: String?, tabId: String? = null) {
+        updateActiveTab(tabId) { tab ->
+            // 仅在仍处于加载态时才改状态，避免无意义的 copy 造成一次无效状态更新
+            if (tab.isLoading) tab.copy(isLoading = false) else tab
+        }
+        // 页面已可见，取消看门狗，避免它稍后再次改写状态
+        cancelLoadingWatchdog(tabId)
     }
 
     /**
@@ -1024,12 +1113,69 @@ class BrowserViewModel @Inject constructor(
             ?.takeUnless { it.isBlank() || it == DEFAULT_TAB_TITLE }
             .orEmpty()
         updateActiveTab(tabId) { it.copy(isLoading = false, url = url) }
+        // 加载已结束，看门狗没有继续存在的意义，及时取消避免多余协程
+        cancelLoadingWatchdog(tabId)
         // 写入历史记录（仅 http/https 地址，内部已做过滤）
         recordHistory(url, title)
         viewModelScope.launch {
             val isBookmarked = bookmarkDao.existsByUrl(url)
             updateActiveTab(tabId) { it.copy(isBookmarked = isBookmarked) }
         }
+    }
+
+    /**
+     * 页面加载失败回调（主框架 onReceivedError 的转发入口）
+     *
+     * 加载失败时 onPageFinished 在多数机型上仍会触发，但并不保证，
+     * 因此这里主动解除加载态：让用户看到的是「失败提示」而不是一直转圈。
+     *
+     * @param tabId 所属标签，null 表示当前活跃标签
+     */
+    fun onPageLoadFailed(tabId: String? = null) {
+        updateActiveTab(tabId) { tab ->
+            if (tab.isLoading) tab.copy(isLoading = false) else tab
+        }
+        cancelLoadingWatchdog(tabId)
+    }
+
+    /**
+     * 启动加载看门狗（默认 15 秒）
+     *
+     * 为什么需要它：isLoading 只在 onPageFinished 中被重置，
+     * 而 onPageFinished 在以下场景并不可靠：
+     * 1. SPA 站点通过 history.pushState 改变地址，不产生新的页面加载周期；
+     * 2. 页面挂起长连接或埋点请求永不返回，加载周期迟迟不结束；
+     * 3. 切换标签时我们主动把 isLoading 置为 true，但目标 WebView 可能并未真正重新加载；
+     * 4. 重定向链中某一跳被系统取消，onPageFinished 不触发。
+     * 上述任一情况都会让界面永久停留在「页面加载中」，也就是用户看到的「一直转圈」。
+     * 看门狗到点后无条件把加载态收敛为 false，代价是极端情况下可能提前隐藏遮罩，
+     * 但这远好于让用户面对一个永远转圈的界面。
+     *
+     * @param tabId 目标标签，null 表示当前活跃标签
+     */
+    private fun startLoadingWatchdog(tabId: String? = null) {
+        val targetId = tabId ?: _state.value.activeTabId
+        // 同一标签重复进入加载时，先取消上一个看门狗，保证「一个加载周期只有一个定时器」
+        loadingWatchdogJobs.remove(targetId)?.cancel()
+        loadingWatchdogJobs[targetId] = viewModelScope.launch {
+            kotlinx.coroutines.delay(LOADING_WATCHDOG_TIMEOUT_MS)
+            val tab = _state.value.tabs.find { it.id == targetId }
+            if (tab != null && tab.isLoading) {
+                updateActiveTab(targetId) { it.copy(isLoading = false) }
+                addLog("加载超时（${LOADING_WATCHDOG_TIMEOUT_MS / 1000}秒），已自动结束加载状态")
+            }
+            loadingWatchdogJobs.remove(targetId)
+        }
+    }
+
+    /**
+     * 取消指定标签的加载看门狗
+     *
+     * @param tabId 目标标签，null 表示当前活跃标签
+     */
+    private fun cancelLoadingWatchdog(tabId: String? = null) {
+        val targetId = tabId ?: _state.value.activeTabId
+        loadingWatchdogJobs.remove(targetId)?.cancel()
     }
 
     /**
@@ -1043,7 +1189,12 @@ class BrowserViewModel @Inject constructor(
      * @param tabId 所属标签，null 表示当前活跃标签
      */
     fun updateNavigationState(canGoBack: Boolean, canGoForward: Boolean, tabId: String? = null) {
-        updateActiveTab(tabId) { it.copy(canGoBack = canGoBack, canGoForward = canGoForward) }
+        updateActiveTab(tabId) { tab ->
+            // 值未变化时原样返回旧实例：避免产生一次「内容相同」的假状态更新，
+            // 否则每次 WebView 回调都会触发一次整页重组
+            if (tab.canGoBack == canGoBack && tab.canGoForward == canGoForward) tab
+            else tab.copy(canGoBack = canGoBack, canGoForward = canGoForward)
+        }
     }
 
     /**
@@ -1057,7 +1208,11 @@ class BrowserViewModel @Inject constructor(
      */
     fun onPageTitleChanged(title: String, tabId: String? = null) {
         if (title.isNotBlank()) {
-            updateActiveTab(tabId) { it.copy(title = title) }
+            updateActiveTab(tabId) { tab ->
+                // 标题未变化时原样返回：WebView 在页面加载过程中会反复上报同一个标题，
+                // 若每次都 copy 出新实例，标签栏与地址栏就会被无意义地反复重组
+                if (tab.title == title) tab else tab.copy(title = title)
+            }
         }
     }
 
@@ -1074,14 +1229,24 @@ class BrowserViewModel @Inject constructor(
     private fun updateActiveTab(tabId: String? = null, transform: (Tab) -> Tab) {
         _state.update { state ->
             val targetId = tabId ?: state.activeTabId
-            val updatedTabs = state.tabs.map { tab ->
-                if (tab.id == targetId) {
-                    transform(tab)
-                } else {
-                    tab
-                }
+            val oldTabs = state.tabs
+            // 用「引用是否变化」判断本次更新是否真的修改了内容：
+            // Tab 是不可变数据类，transform 只在需要修改时用 copy() 产生新实例，
+            // 未修改时原样返回旧实例。因此逐项比较引用即可得出结论，
+            // 不必走 data class 的深度 equals（后者会逐个字段比较，嗅探列表很长时开销可观）。
+            var changed = false
+            val updatedTabs = ArrayList<Tab>(oldTabs.size)
+            for (tab in oldTabs) {
+                val newTab = if (tab.id == targetId) transform(tab) else tab
+                if (newTab !== tab) changed = true
+                updatedTabs.add(newTab)
             }
-            state.copy(tabs = updatedTabs)
+            // 没有任何标签发生变化时返回原状态实例：
+            // StateFlow 用引用相等判断是否向下游发射，返回同一实例可完全跳过这次重组。
+            // 加载看门狗、onPageCommitVisible、书签状态回填等场景会频繁进入本方法，
+            // 若每次都无条件 state.copy(tabs = 新列表)，就会产生大量「内容没变」的假更新，
+            // 白白触发整条 UI 重组链路，这是此前渲染偏慢的来源之一。
+            if (!changed) state else state.copy(tabs = updatedTabs)
         }
     }
 
@@ -1921,11 +2086,16 @@ class BrowserViewModel @Inject constructor(
      * 追加一条调试日志（带批量合并）
      *
      * 为什么需要缓冲：嗅探阶段日志产生频率极高（每条被拦截的请求都可能产生一条），
-     * 若每条都直接 _state.update 会触发 Compose 高频重组，造成明显卡顿。
+     * 若每条都直接写进 StateFlow 会触发 Compose 高频重组，造成明显卡顿。
      * 因此这里采用「攒批 + 延迟刷写」策略：
      * - 缓冲超过 50 条立即刷写，防止内存无限增长；
      * - 否则启动 150ms 的延迟任务，把这段时间内的日志一次性合并为一次状态更新；
      * - 已有刷写任务在进行中时不再重复创建，保证同一时刻只有一个刷写协程。
+     *
+     * 日志存放在独立的 [_logs] 流中，而不是 BrowserState 的字段：
+     * BrowserState 承载标签、加载态等「渲染相关」状态，任何一次更新都会让整个浏览器界面重组；
+     * 日志只用于排查问题，绝大多数时候没有任何界面在观察它，
+     * 放进主状态会让「刷一条日志」等于「整页重组一次」，这正是此前渲染慢的主要原因之一。
      *
      * @param message 日志内容
      */
@@ -1943,20 +2113,27 @@ class BrowserViewModel @Inject constructor(
     }
 
     /**
-     * 把缓冲区中的日志一次性写入状态
+     * 把缓冲区中的日志一次性写入日志流
      *
-     * 只保留最近 100 条（takeLast），避免 State 无限增长：
-     * 日志只是调试辅助信息，历史内容对用户价值有限，
-     * 而每条日志都参与状态比较与列表渲染，保留过多会持续增加开销。
+     * 只保留最近 100 条（takeLast），避免日志无限增长：
+     * 日志只是调试辅助信息，历史内容对用户价值有限。
      */
     private fun flushLogs() {
         if (logBuffer.isEmpty()) return
         val batch = logBuffer.toList()
         logBuffer.clear()
-        _state.update {
-            val newLogs = (it.logs + batch).takeLast(100)
-            it.copy(logs = newLogs)
-        }
+        _logs.update { (it + batch).takeLast(100) }
+    }
+
+    /**
+     * 清空日志（切换页面时调用）
+     *
+     * 日志属于「单页」上下文：新页面开始时清空，避免不同页面的日志混在一起干扰排查。
+     * 仅更新独立的日志流，不会触发浏览器主界面重组。
+     */
+    private fun clearLogs() {
+        logBuffer.clear()
+        _logs.value = emptyList()
     }
 
     /** 消费一次性成功提示（界面展示后需调用，避免重复弹出） */
@@ -2415,6 +2592,8 @@ class BrowserViewModel @Inject constructor(
         private const val SNIFF_THROTTLE_MS = 3000L // 同一 URL 3 秒内不重复处理
         // 历史记录搜索防抖间隔（毫秒），避免每次输入都触发数据库查询
         private const val HISTORY_SEARCH_DEBOUNCE_MS = 300L
+        // 加载看门狗超时（毫秒）：WebView 未回调 onPageFinished 时，兜底解除加载态的最大等待时长
+        private const val LOADING_WATCHDOG_TIMEOUT_MS = 15000L
         // 历史记录最大保留条数，超出后自动裁剪最旧记录，防止数据库无限膨胀
         private const val MAX_HISTORY_COUNT = 1000
         // 新标签页的默认占位标题，写入历史记录时需过滤
