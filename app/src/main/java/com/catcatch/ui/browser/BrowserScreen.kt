@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.DeleteSweep                // 批�
 import androidx.compose.material.icons.filled.FileDownload               // 下载/复制
 import androidx.compose.material.icons.filled.Home                       // 主页
 import androidx.compose.material.icons.filled.History                    // 历史记录
+import androidx.compose.material.icons.filled.MoreVert                   // 更多（地址栏溢出菜单）
 import androidx.compose.material.icons.filled.Public                     // 公共/地球（站点设置）
 import androidx.compose.material.icons.filled.Refresh                    // 刷新
 import androidx.compose.material.icons.filled.Search                     // 搜索/嗅探
@@ -1180,10 +1181,17 @@ private fun AddressBar(
     onHistoryManager: () -> Unit    // 打开历史记录面板
 ) {
     // 尺寸常量集中声明：按钮尺寸在多个地方复用，抽成变量便于统一调整
-    val tabButtonSize = 36.dp
-    // 导航按钮从 44dp 收紧到 40dp，为新增的历史记录按钮腾出空间，避免挤压地址输入框
-    val navButtonSize = 40.dp
-    val navIconSize = 22.dp
+    // 左侧标签数量徽标：32dp 圆形，比上一版再收紧 4dp
+    val tabButtonSize = 32.dp
+    // 右侧导航图标按钮：34dp（图标 20dp），一排 4 个按钮合计只占 136dp
+    val navButtonSize = 34.dp
+    val navIconSize = 20.dp
+    // 地址输入框高度：36dp，胶囊圆角取一半（18dp）
+    val urlFieldHeight = 36.dp
+
+    // 溢出菜单展开状态：主页 / 书签管理 / 历史记录收进"更多"菜单，
+    // 把横向宽度让给地址输入框，保证域名能完整显示出来
+    var moreMenuExpanded by remember { mutableStateOf(false) }
 
     // 整条地址栏：surfaceVariant 作为背景，与页面的 surface 形成层次对比
     Row(
@@ -1217,7 +1225,7 @@ private fun AddressBar(
             )
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(4.dp))
 
         // URL 输入框
         // 用 BasicTextField 而非 TextField：地址栏需要紧凑的胶囊造型，
@@ -1225,10 +1233,12 @@ private fun AddressBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(40.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .height(urlFieldHeight)
+                .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp),
+                // 起始内边距 10dp、末尾仅 2dp：右侧刷新按钮自带点击热区，
+                // 不必再叠加 12dp 内边距，省下来的宽度全部留给 URL 文本
+                .padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             BasicTextField(
@@ -1237,7 +1247,7 @@ private fun AddressBar(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 textStyle = TextStyle(
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 ),
                 // 光标用主色：在浅色输入框背景上更醒目，便于定位插入点
@@ -1254,7 +1264,7 @@ private fun AddressBar(
                             Text(
                                 "输入网址",
                                 style = TextStyle(
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             )
@@ -1264,31 +1274,31 @@ private fun AddressBar(
                 }
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(2.dp))
 
             // 发送/刷新按钮
             // 同一个按钮位承担两种语义：新标签页时是"发送"（去加载），浏览中时是"刷新"
             IconButton(
                 onClick = if (isNewTab) onLoad else onRefresh,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(28.dp)
             ) {
                 if (isLoading) {
                     // 加载中：图标换成转圈，既占用同一位置又传达了"正在进行"的信息
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp
                     )
                 } else {
                     Icon(
                         if (isNewTab) Icons.AutoMirrored.Filled.Send else Icons.Default.Refresh,
                         contentDescription = if (isNewTab) "跳转" else "刷新",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(2.dp))
 
         // 后退按钮
         // enabled = canGoBack：不可后退时按钮变灰，避免用户点击后毫无反应产生困惑
@@ -1317,7 +1327,7 @@ private fun AddressBar(
             )
         }
 
-        // 书签按钮（五角星）- 移动到后退按钮左侧
+        // 书签按钮（五角星）
         // 实心/空心切换是收藏状态最直观的表达，比文字标签更省空间
         IconButton(
             onClick = onBookmark,
@@ -1327,46 +1337,86 @@ private fun AddressBar(
                 if (isBookmarked) Icons.Default.Star else Icons.Outlined.StarOutline,
                 "书签",
                 modifier = Modifier.size(navIconSize),
-                // 已收藏用纯黑高亮：星标是"状态指示器"，需要比普通图标更强的视觉权重
-                tint = if (isBookmarked) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant
+                // 已收藏用主色高亮：星标是"状态指示器"，
+                // 用主题主色而不是纯黑，深色模式下同样醒目
+                tint = if (isBookmarked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 
-        // 主页按钮
-        IconButton(
-            onClick = onHome,
-            modifier = Modifier.size(navButtonSize)
-        ) {
-            Icon(
-                Icons.Default.Home,
-                "主页",
-                modifier = Modifier.size(navIconSize)
-            )
-        }
+        // "更多"溢出菜单按钮：把主页 / 书签管理 / 历史记录三个低频入口收进菜单
+        // 之前这 3 个按钮与后退、前进、收藏并排占掉约 120dp，
+        // 导致 URL 输入框只剩几十 dp（只能显示"https"几个字符）；
+        // 收进菜单后地址输入框宽度增加约 100dp，足以显示完整域名
+        Box {
+            IconButton(
+                onClick = { moreMenuExpanded = true },
+                modifier = Modifier.size(navButtonSize)
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    "更多",
+                    modifier = Modifier.size(navIconSize)
+                )
+            }
 
-        // 书签管理按钮（使用 Bookmark 图标）
-        // 与上面的"收藏"星标区分：星标操作的是"当前页"，这里是"打开列表"
-        IconButton(
-            onClick = onBookmarkManager,
-            modifier = Modifier.size(navButtonSize)
-        ) {
-            Icon(
-                Icons.Outlined.BookmarkBorder,
-                "书签管理",
-                modifier = Modifier.size(navIconSize)
-            )
-        }
+            // 下拉菜单：anchored 在按钮所在 Box 上，自动贴近按钮下方弹出
+            DropdownMenu(
+                expanded = moreMenuExpanded,
+                onDismissRequest = { moreMenuExpanded = false }
+            ) {
+                // 主页：回到主页（新标签页）
+                DropdownMenuItem(
+                    text = { Text("主页") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Home,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        // 先收起菜单再执行动作，避免面板与菜单同时叠加在屏幕上
+                        moreMenuExpanded = false
+                        onHome()
+                    }
+                )
 
-        // 历史记录管理按钮：打开历史记录面板（支持搜索、单删、批量删除、清空、重新打开）
-        IconButton(
-            onClick = onHistoryManager,
-            modifier = Modifier.size(navButtonSize)
-        ) {
-            Icon(
-                Icons.Default.History,
-                "历史记录",
-                modifier = Modifier.size(navIconSize)
-            )
+                // 书签管理：打开书签列表（与上面的"收藏"星标区分：星标操作当前页）
+                DropdownMenuItem(
+                    text = { Text("书签管理") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        moreMenuExpanded = false
+                        onBookmarkManager()
+                    }
+                )
+
+                // 历史记录：打开历史记录面板（支持搜索、单删、批量删除、清空、重新打开）
+                DropdownMenuItem(
+                    text = { Text("历史记录") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        moreMenuExpanded = false
+                        onHistoryManager()
+                    }
+                )
+            }
         }
     }
 }
