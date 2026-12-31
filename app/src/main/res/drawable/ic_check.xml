@@ -1,8 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  完成/勾选图标（矢量图）
+  ========================
+  用途：下载完成状态、任务成功的视觉标识，也用于通知栏完成态。
+  图形为经典对勾：从左下起笔，转折到右上，是"成功/通过"的通用语义符号。
+  填充白色以便通过 tint 适配主题色（通常着为成功绿）。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!--
+      路径解析：从 (9,16.17) 起，先向左下退到 (4.83,12) 形成对勾的第一笔（左短边），
+      再沿 L9,19 走到谷底，最后用 L21,7 斜向右上收笔形成长边；
+      末尾的 -1.41,-1.41 是笔画的垂直偏移量，保证对勾有均匀粗细而非单线条。
+    -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z" />

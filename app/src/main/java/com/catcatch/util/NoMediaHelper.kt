@@ -33,10 +33,15 @@ object NoMediaHelper {
     private const val MIME_BINARY = "application/octet-stream"
 
     /**
-     * 操作结果
-     * @param success 是否达成目标状态（创建成功 / 确认已不存在）
-     * @param target 实际操作的目标位置（物理路径或 SAF 目录 URI），用于日志与提示
-     * @param message 人类可读的结果说明，失败时包含失败原因
+     * .nomedia 操作结果
+     *
+     * 之所以不用 Boolean，是因为「创建失败」的常见原因是权限模型差异
+     * （例如 Android 11+ 公共目录不可物理写入），UI 需要把原因直接展示给用户，
+     * 引导其改用目录选择器授权，而不是只弹一句「操作失败」。
+     *
+     * @property success 是否达成目标状态（创建成功 / 确认已不存在）
+     * @property target 实际操作的目标位置（物理路径或 SAF 目录 URI），用于日志与提示
+     * @property message 人类可读的结果说明，失败时包含失败原因
      */
     data class Result(
         val success: Boolean,

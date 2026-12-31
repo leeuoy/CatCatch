@@ -1,8 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  启动图标背景层（矢量图）
+  =========================
+  使用矢量而非位图的原因：任意密度屏幕都能无损缩放，且体积远小于多套 PNG。
+  width/height：声明图标的默认显示尺寸（108dp 是自适应图标的标准画布尺寸）；
+  viewportWidth/viewportHeight：矢量绘制的逻辑坐标系，与显示尺寸解耦，
+  这样 pathData 里的坐标可以直接按 0~108 的范围书写，不受设备像素密度影响。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- 背景矩形：从 (0,0) 到 (108,108) 的整块填充，纯白色作为底色 -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M0,0h108v108h-108z" />

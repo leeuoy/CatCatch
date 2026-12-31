@@ -1,11 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  字符串资源
+  ==========
+  集中管理所有面向用户的文案，好处有三：
+  1. 支持多语言——只需新增 values-xx/strings.xml 即可翻译，无需改代码；
+  2. 便于统一文案风格与后续批量修改；
+  3. 通知渠道名、通知标题等系统级文案也必须由资源提供，系统设置页会直接读取。
+  注意：含占位符的字符串必须保持占位符格式（如 %1$d）不变，否则运行时会抛格式化异常。
+-->
 <resources>
+
+    <!-- 应用名称：桌面图标下方显示的文字，也是任务管理器中的应用标识 -->
     <string name="app_name">猫抓</string>
+
+    <!-- 下载通知渠道名称：显示在系统"设置 → 应用 → 通知"列表中，用户据此识别本应用的通知分组 -->
     <string name="download_channel_name">下载服务</string>
+    <!-- 下载通知渠道描述：在系统通知设置页说明该渠道的用途，帮助用户判断是否要关闭它 -->
     <string name="download_channel_description">显示下载进度</string>
+
+    <!-- 下载进度文案：%1$d 为百分比整数，不带小数——进度本身波动频繁，精确到个位已足够 -->
     <string name="notification_download_progress">下载进度: %1$d%%</string>
+    <!-- 下载完成通知标题：任务成功结束时的提示语 -->
     <string name="notification_download_complete">下载完成</string>
+    <!-- 下载失败通知标题：任务异常结束时的提示语 -->
     <string name="notification_download_failed">下载失败</string>
+
+    <!-- 通知权限引导弹窗标题：用于 Android 13+ 未授予通知权限时的说明 -->
     <string name="notification_permission_title">需要通知权限</string>
+    <!-- 通知权限引导弹窗正文：解释为什么需要该权限（下载进度依赖通知展示） -->
     <string name="notification_permission_message">请授予通知权限以显示下载进度</string>
+
 </resources>

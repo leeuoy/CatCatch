@@ -1,10 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置
+  ================
+  作用：控制应用允许哪些域名使用明文 HTTP、信任哪些证书来源。
+  本应用需要较宽松的策略，原因有两点：
+  1. 不少视频站点的资源（尤其是老站或自建 CDN）仍在 HTTP 上分发，
+     若强制 HTTPS-only，页面与视频会大面积加载失败；
+  2. 用户可能通过抓包代理（如 Charles）分析站点请求，需要信任用户安装的证书。
+  风险权衡：本项目是"浏览+下载"工具，不涉及支付与账号资金，放宽策略的收益大于风险。
+-->
 <network-security-config>
-    <!-- 允许明文流量（部分视频网站仍使用 HTTP） -->
+
+    <!--
+      base-config：应用于所有域名的默认策略（未在 domain-config 中单独声明的域名都走这里）。
+      cleartextTrafficPermitted=true：允许明文 HTTP 流量。
+    -->
     <base-config cleartextTrafficPermitted="true">
+        <!--
+          trust-anchors：信任锚（根证书）来源。
+          - system：系统内置根证书，覆盖绝大多数正规 HTTPS 站点，是必须保留的一项；
+          - user：用户手动安装的证书，用于支持抓包调试与公司内网代理场景。
+        -->
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />
         </trust-anchors>
     </base-config>
+
 </network-security-config>

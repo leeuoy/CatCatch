@@ -1,8 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  错误状态图标（矢量图）
+  ======================
+  用途：下载失败、页面加载失败等异常状态的视觉标识（圆形感叹号）。
+  尺寸 24dp 是 Material 图标的标准规格，与系统中其他图标并排时视觉重量一致。
+  填充色为纯白：实际使用时通常配合着色（tint）覆盖为错误色，
+  这样同一张图能在不同主题与状态下复用，无需为每种颜色单独出图。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!--
+      路径解析：先绘制半径 10 的圆（M12,2 起点，经两次 4.48/10 的弧段闭合），
+      再在圆内挖出感叹号——上方 13,13 到 13,7 的竖条（h-2 表示向左 2 单位、V7 表示纵向上到 7），
+      下方 13,17 处的短方块作为感叹号的圆点。
+    -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-2h2v2zM13,13h-2V7h2v6z" />

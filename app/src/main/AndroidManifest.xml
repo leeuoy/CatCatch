@@ -1,29 +1,77 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用清单文件
+  ================
+  职责：向系统声明本应用的包标识、权限需求、四大组件与 Intent 过滤器。
+  系统在安装时解析本文件，据此决定应用能做什么、能被谁唤起。
+  tools 命名空间用于向 Lint 提供"已知告警"提示，避免不必要的构建警告。
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 网络权限 -->
+    <!-- ==================== 网络权限 ==================== -->
+    <!-- INTERNET：访问网络。本项目核心功能是网页浏览与视频下载，属于必需权限（普通权限，安装即授予） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- ACCESS_NETWORK_STATE：读取当前网络连接状态。用于下载前判断是否有可用网络、是否处于计费流量环境 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- 存储权限 (Android 10 以下) -->
+    <!-- ==================== 存储权限（仅旧系统需要） ==================== -->
+    <!--
+      WRITE_EXTERNAL_STORAGE：写外部存储。
+      maxSdkVersion=28 的含义：Android 10（API 29）起引入分区存储，
+      应用写自己的目录不再需要该权限，因此限定只在 Android 9 及以下申请，
+      避免在新系统上申请一个已无效的权限。
+    -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!--
+      READ_EXTERNAL_STORAGE：读外部存储。
+      maxSdkVersion=32 的含义：Android 13（API 33）起拆分为细粒度媒体权限，
+      而本应用在 Android 10+ 主要走 SAF（用户授权目录）访问文件，
+      不需要广域读取权限，因此限定到 Android 12L。
+    -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- 前台服务权限 -->
+    <!-- ==================== 前台服务权限 ==================== -->
+    <!-- FOREGROUND_SERVICE：允许启动前台服务。下载是长时间任务，必须在前台服务中运行才不会被系统回收 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!--
+      FOREGROUND_SERVICE_DATA_SYNC：前台服务类型声明（Android 14+ 必需）。
+      下载属于"数据传输"类型，未声明的服务在 Android 14 上启动会直接抛异常。
+    -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- 通知权限 (Android 13+) -->
+    <!-- ==================== 通知权限 ==================== -->
+    <!-- POST_NOTIFICATIONS：发送通知（Android 13+ 需要运行时授权）。用于展示下载进度与完成提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- ==================== 硬件相关权限 ==================== -->
+    <!-- CAMERA：网页可能请求摄像头（如扫码登录、视频通话站点）。本应用不主动使用，仅代理网页请求 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- RECORD_AUDIO：网页可能请求麦克风。同样只是代理网页的权限申请 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!--
+      硬件特性声明：required=false 表示"有此硬件则更佳，没有也能安装"。
+      若不声明且代码中引用了相关权限，部分应用商店会误判为"必须硬件"而拒绝无摄像头设备安装。
+    -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- ==================== 应用节点 ==================== -->
+    <!--
+      application 各属性说明：
+      - name：自定义 Application，初始化 Hilt 容器与全局单例；
+      - allowBackup=false：关闭云备份，避免下载记录、书签等隐私数据被上传到云端；
+      - icon / roundIcon：方形与圆形两套启动图标，供不同启动器与系统界面使用；
+      - label：桌面显示的应用名，取自字符串资源便于多语言；
+      - supportsRtl=true：支持从右到左语言布局（阿拉伯语等），Compose 会自动镜像布局；
+      - theme：全局主题，定义启动窗口背景与状态栏样式，避免冷启动白屏闪烁；
+      - networkSecurityConfig：网络安全配置，控制是否允许明文 HTTP 等；
+      - enableOnBackInvokedCallback=true：启用新版返回键回调（Android 13+ 预测性返回动画所需）；
+      - tools:targetApi=34：告知 Lint 本项目已适配 API 34，抑制"新版本属性"提示。
+    -->
     <application
         android:name=".CatCatchApp"
         android:allowBackup="false"
@@ -36,6 +84,17 @@
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="34">
 
+        <!-- ==================== 主 Activity ==================== -->
+        <!--
+          MainActivity 是唯一的 Activity，承载全部 Compose 界面。
+          exported=true：必须为 true 才能响应桌面启动器与其他应用的隐式 Intent。
+          configChanges：声明这些配置变化由应用自行处理，不重建 Activity——
+            screenLayout/smallestScreenSize 对应分屏、折叠屏展开；
+            density 对应显示大小调整。
+            下载与浏览器页面在重建时会丢失 WebView 状态，因此必须自行处理以避免重建。
+          resizeableActivity=true：允许在分屏/自由窗口模式下调整窗口大小。
+          supportsPictureInPicture=true：支持画中画，为全屏视频播放提供退出后的继续播放能力。
+        -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
@@ -43,18 +102,30 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.CatCatch">
+
+            <!-- 桌面启动入口：声明为 MAIN + LAUNCHER，系统据此在桌面生成图标 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Deep Link: catcatch://add?url=...&title=...&headers=... -->
+
+            <!--
+              Deep Link：catcatch://add?url=...&title=...&headers=...
+              用途：允许浏览器或其他应用通过一条链接直接把待下载的媒体地址交给本应用，
+              省去用户"复制链接 -> 打开 App -> 粘贴"的繁琐流程。
+              BROWSABLE 是能在浏览器中点击触发的必要条件。
+            -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="catcatch" android:host="add" />
             </intent-filter>
-            <!-- 浏览器分享链接 -->
+
+            <!--
+              系统分享入口：接收其他应用分享的纯文本（通常是网页链接）。
+              用户在浏览器点"分享"即可选择本应用，把链接直接带入浏览器打开。
+            -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -62,18 +133,32 @@
             </intent-filter>
         </activity>
 
-        <!-- FileProvider -->
+        <!-- ==================== FileProvider ==================== -->
+        <!--
+          用途：把应用私有目录下的文件以 content:// URI 形式临时授权给外部应用（如视频播放器、文件管理器）。
+          Android 7.0+ 起禁止直接传递 file:// URI，必须通过 FileProvider。
+          authorities 使用 ${applicationId} 前缀：保证与其他应用（含同代码的变体包）不冲突。
+          exported=false：不对外开放，只有被显式授权的应用才能访问。
+          grantUriPermissions=true：允许通过 Intent flag 临时授予单个 URI 的读取权限。
+        -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
+            <!-- 声明可共享的目录白名单：具体路径规则见 res/xml/file_paths.xml -->
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- 下载服务 -->
+        <!-- ==================== 下载服务 ==================== -->
+        <!--
+          用途：在前台服务中执行下载与转码，保证应用切到后台后任务不被系统杀死。
+          foregroundServiceType=dataSync：明确声明服务类型为数据传输，
+            与上面申请的 FOREGROUND_SERVICE_DATA_SYNC 权限配对使用。
+          exported=false：服务仅限应用内部启动，杜绝外部应用恶意触发下载。
+        -->
         <service
             android:name=".service.DownloadService"
             android:foregroundServiceType="dataSync"

@@ -1,8 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  下载图标（矢量图）
+  ==================
+  用途：通知栏中的下载状态图标、下载页面标题/空态插图。
+  图形语义：向下箭头（表示"取下来"）+ 底部横线（表示"落地存储"），
+  是用户对"下载"这一动作最直观的认知符号，无需额外文字说明。
+  填充白色以便通过 tint 适配不同主题色。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!--
+      路径解析：上半部分是向下箭头——顶部左右各 4 单位宽的矩形（从 y=9 到 y=3），
+      中间用 5,9 与 12,16 的斜线收成箭头尖端；
+      下半部分 5,18 到 19,20 是底部横线，代表文件落地的基线。
+    -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" />

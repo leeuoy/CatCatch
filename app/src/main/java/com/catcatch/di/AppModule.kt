@@ -22,33 +22,58 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
+// 应用级 DataStore 委托：进程内只允许存在一个同名的 DataStore 实例，
+// 否则会抛出「已存在多个 DataStore 实例」异常，因此用顶层委托保证唯一性
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
 /**
  * Hilt 依赖注入模块
- * 提供全局单例依赖
+ *
+ * 统一提供应用运行期所需的全部单例依赖，安装于 SingletonComponent，
+ * 意味着这些实例的生命周期与应用进程一致（不会随 Activity 销毁而重建）。
+ *
+ * 依赖关系大致为：
+ * OkHttpClient → M3U8Parser / SegmentDownloader
+ * AppDatabase  → TaskDao / BookmarkDao / HistoryDao
+ * 以上 DAO 与解析器 → DownloadRepository
+ * DataStore    → SettingsRepository
  */
 @Module
 @InstallIn(SingletonComponent::class)
 object AppModule {
 
     /**
-     * 提供 OkHttpClient
+     * 提供全局共享的 OkHttpClient
+     *
+     * 全应用共用一个连接池，避免每个功能各建客户端导致连接与线程重复创建；
+     * 超时统一设置为 30 秒，兼顾弱网下的容错与用户等待体验。
+     * @return 配置好的 OkHttpClient 单例
      */
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
+            // 建立 TCP 连接的超时时间
             .connectTimeout(30, TimeUnit.SECONDS)
+            // 等待响应数据的读取超时
             .readTimeout(30, TimeUnit.SECONDS)
+            // 发送请求体的写入超时
             .writeTimeout(30, TimeUnit.SECONDS)
+            // 允许跟随 30x 重定向
             .followRedirects(true)
+            // 允许 HTTP 与 HTTPS 之间的重定向跳转
             .followSslRedirects(true)
             .build()
     }
 
     /**
-     * 提供 Room 数据库
+     * 提供 Room 数据库实例
+     *
+     * 数据库文件中包含任务、书签、历史三张表，升级通过显式迁移脚本完成，
+     * 每条迁移都附有版本说明，便于后续维护者理解 schema 演进过程。
+     *
+     * @param context 应用上下文，用于定位数据库文件所在目录
+     * @return 应用唯一的 AppDatabase 实例
      */
     @Provides
     @Singleton
@@ -95,7 +120,9 @@ object AppModule {
     }
 
     /**
-     * 提供 TaskDao
+     * 提供任务表的数据访问对象
+     * @param database 应用数据库实例
+     * @return TaskDao 单例
      */
     @Provides
     @Singleton
@@ -104,7 +131,9 @@ object AppModule {
     }
 
     /**
-     * 提供 BookmarkDao
+     * 提供书签表的数据访问对象
+     * @param database 应用数据库实例
+     * @return BookmarkDao 单例
      */
     @Provides
     @Singleton
@@ -115,6 +144,8 @@ object AppModule {
     /**
      * 提供 HistoryDao
      * 浏览器历史记录管理的数据库访问入口
+     * @param database 应用数据库实例
+     * @return HistoryDao 单例
      */
     @Provides
     @Singleton
@@ -123,7 +154,9 @@ object AppModule {
     }
 
     /**
-     * 提供 M3U8Parser
+     * 提供 M3U8 播放列表解析器
+     * @param client 共享的网络客户端
+     * @return M3U8Parser 单例
      */
     @Provides
     @Singleton
@@ -132,7 +165,9 @@ object AppModule {
     }
 
     /**
-     * 提供 SegmentDownloader
+     * 提供分片下载器
+     * @param client 共享的网络客户端
+     * @return SegmentDownloader 单例
      */
     @Provides
     @Singleton
@@ -141,7 +176,9 @@ object AppModule {
     }
 
     /**
-     * 提供 FFmpegConverter
+     * 提供 FFmpeg 转码器
+     * 内部无状态，可安全地在多个任务间复用
+     * @return FFmpegConverter 单例
      */
     @Provides
     @Singleton
@@ -150,7 +187,10 @@ object AppModule {
     }
 
     /**
-     * 提供 DownloadRepository
+     * 提供下载仓库
+     * @param taskDao 任务数据访问对象
+     * @param m3u8Parser 播放列表解析器
+     * @return DownloadRepository 单例
      */
     @Provides
     @Singleton
@@ -162,7 +202,10 @@ object AppModule {
     }
 
     /**
-     * 提供 DataStore
+     * 提供配置存储实例
+     * 复用顶层 dataStore 委托，确保全进程只有一个实例
+     * @param context 应用上下文
+     * @return Preferences DataStore 单例
      */
     @Provides
     @Singleton
@@ -171,7 +214,9 @@ object AppModule {
     }
 
     /**
-     * 提供 SettingsRepository
+     * 提供配置仓库
+     * @param dataStore 配置存储实例
+     * @return SettingsRepository 单例
      */
     @Provides
     @Singleton

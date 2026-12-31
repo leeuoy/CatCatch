@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应启动图标（圆形版本）
+  ==========================
+  与 ic_launcher.xml 内容一致，区别仅在系统层面的使用场景：
+  部分启动器与系统界面（如通话界面、应用详情页）会优先请求圆形图标。
+  由于自适应图标本身已由系统按形状裁剪，两套文件保持同一图层配置即可保证视觉一致。
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 背景层：与方形版本共用同一张背景，避免两种图标出现色差 -->
     <background android:drawable="@drawable/ic_launcher_background" />
+    <!-- 前景层：图标主体图形，同样共用，保证轮廓一致 -->
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- 单色层（Android 13+ 主题图标）：复用前景层，随主题色重新着色 -->
     <monochrome android:drawable="@drawable/ic_launcher_foreground" />
 </adaptive-icon>
