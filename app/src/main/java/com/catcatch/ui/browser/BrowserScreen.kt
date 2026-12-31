@@ -248,6 +248,69 @@ private val EARLY_INTERCEPTOR_SCRIPT = """
 """.trimIndent()
 
 /**
+ * 早期拦截器结果回放脚本
+ *
+ * 作用：把 [EARLY_INTERCEPTOR_SCRIPT] 暂存在 window._catcatchEarlyResponses 里的
+ * 响应记录（URL + Content-Type + 状态码）统一过滤后上报给原生层。
+ *
+ * 为什么把「过滤 + 上报」从早期拦截器里拆出来：
+ * 早期拦截器执行时 sniffer.js 还没注入，如果两处各写一份过滤规则，
+ * 后续调整规则很容易改漏一边导致行为不一致；统一放在这里维护一份即可。
+ *
+ * 执行时机（两处，配合起来覆盖完整加载周期）：
+ * 1. onPageCommitVisible 注入 sniffer.js 之后立即执行一次：
+ *    把「首帧提交前」页面内联脚本发出的请求补报上去；
+ * 2. onPageFinished 再执行一次：把「commitVisible 之后、finished 之前」新产生的记录补报上去。
+ * 每次执行后都会清空数组，因此不会重复上报。
+ *
+ * 过滤规则与 sniffer.js / SiteConfigs 保持一致：
+ * - 媒体扩展名：.m3u8 / .mpd / .mp4 / .flv / .webm；
+ * - Content-Type：mpegurl / dash+xml / video/mp4（识别无扩展名的接口型媒体地址）；
+ * - 伪装扩展名：index.jpg / index.ts 等（manifest 伪装成图片或分片名）。
+ */
+private val EARLY_RESPONSE_FLUSH_SCRIPT = """
+    (function() {
+        // 取出早期拦截器暂存的响应记录；没有记录时直接结束，避免无谓的脚本执行开销
+        var early = window._catcatchEarlyResponses || [];
+        if (early.length > 0) {
+            console.log('[CatCatch] 早期拦截器发现 ' + early.length + ' 个响应');
+            // 广告关键词（与 SiteConfigs.AD_KEYWORDS / sniffer.js AD_KEYWORDS 一致）
+            var adKeywords = ['/ad/', '/ads/', '/adv/', 'advertisement', 'silent-basis', 'ad-manager', 'ad-tag', 'adserver', 'banner', 'popup', 'sponsor'];
+            // 广告判定：URL 命中任一关键词即视为广告资源，直接跳过上报
+            function isAdUrl(u) { var l = u.toLowerCase(); return adKeywords.some(function(k) { return l.includes(k); }); }
+            // 完整过滤规则：媒体扩展名 + Content-Type + 伪装模式
+            var mediaExts = /\.(?:m3u8|mpd|mp4|flv|webm)(\?|$)/i;
+            // 伪装模式：仅匹配 manifest 伪装（index.jpg/index.ts 等），不匹配普通分片文件
+            var disguiseExts = /index\.(jpg|jpeg|png|gif|bmp|ts|html)(\?|$)/i;
+            early.forEach(function(item) {
+                var u = item.url || '';
+                var ct = item.ct || '';
+                // 跳过 blob:、data: 和广告 URL
+                // blob:/data: 是页面内部生成的临时资源，没有可下载的远程地址
+                if (!u || u.startsWith('blob:') || u.startsWith('data:') || isAdUrl(u)) return;
+                var isMedia = mediaExts.test(u);
+                // Content-Type 判定是扩展名判定之外的重要补充：
+                // 很多站点用无扩展名的接口路径返回 M3U8，此时只能靠响应头识别
+                var isM3u8CT = ct.includes('mpegurl') || ct.includes('x-mpegURL');
+                var isDashCT = ct.includes('dash+xml');
+                var isVideoCT = ct.includes('video/mp4');
+                var isDisguise = disguiseExts.test(u);
+                if (isMedia || isM3u8CT || isDashCT || isVideoCT || isDisguise) {
+                    console.log('[CatCatch] 早期发现媒体: ' + u.substring(0, 100) + ' ct=' + ct);
+                    try {
+                        // 携带 origin/referer 上报：下载阶段需要这些头才能通过防盗链校验
+                        var headers = JSON.stringify({origin: window.location.origin, referer: window.location.href});
+                        window.Android.onM3u8Found(u, headers);
+                    } catch(e) {}
+                }
+            });
+            // 清空缓存：避免重复上报，也防止数组无限增长占用内存
+            window._catcatchEarlyResponses = [];
+        }
+    })();
+""".trimIndent()
+
+/**
  * 浏览器主界面
  *
  * 状态来源说明：
@@ -3238,6 +3301,58 @@ private fun createWebView(
             }
         }
 
+        // 标记「本轮页面加载是否已经完成嗅探脚本注入」
+        // 为什么需要这个标记：onPageCommitVisible 与 onPageFinished 都会尝试注入嗅探脚本，
+        // 前者在页面首帧可见时触发（通常比后者早数秒），后者作为兜底；
+        // 同一个页面文档只需注入一次，重复 evaluateJavascript 会让整份 sniffer.js 再解析执行一遍，纯属浪费。
+        // 每次 onPageStarted（新一轮加载开始）都会把它复位，保证新页面能重新注入。
+        val snifferInjected = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * 向当前页面注入完整嗅探能力（早期拦截器 + sniffer.js 本体 + 模式初始化）
+         *
+         * 为什么必须在 onPageCommitVisible 就注入，而不能只等 onPageFinished：
+         * 此前加载遮罩一直盖到 onPageFinished 才撤掉，用户看到页面时嗅探已经就绪；
+         * 现在为了消除「一直转圈」，onPageCommitVisible 就会撤掉遮罩并显示页面，
+         * 而 onPageFinished 仍可能因为埋点、长连接请求迟迟不来。
+         * 若此时还等 onPageFinished 才注入，用户在页面可见后立刻点播放，
+         * 播放器发出的 M3U8/媒体请求就会落在「脚本尚未注入」的空窗期里 —— 结果就是嗅探不到任何地址。
+         * onPageCommitVisible 是新文档首帧提交的可靠信号，此刻 JS 上下文一定属于新页面，
+         * 在这里注入可以保证「用户能操作页面时，嗅探已经武装完毕」。
+         *
+         * 幂等性说明：sniffer.js 内部对各 hook 都有初始化标记（state.networkInitialized 等），
+         * 早期拦截器也有 _catcatchEarlyHooked 保护，重复执行不会在原型链上叠加多层包装。
+         *
+         * @param view 目标 WebView
+         */
+        fun injectSniffer(view: WebView) {
+            if (snifferScript.isEmpty()) {
+                // 脚本为空属于异常配置，打警告日志便于定位「为什么嗅探完全没反应」
+                android.util.Log.w("CatCatch", "注入嗅探脚本失败: snifferScript 为空, mode=${viewModel.state.value.sniffMode}")
+                return
+            }
+            // CAS 保证同一轮页面加载只注入一次：commitVisible 与 finished 可能紧挨着触发
+            if (!snifferInjected.compareAndSet(false, true)) return
+            // 第一步：补注入早期拦截器。onPageStarted 中的注入经常落在旧文档上并随导航丢失，
+            // 这里在新文档里再注入一次（内部有幂等保护），确保页面后续的 XHR/fetch 都能被记录下来
+            view.evaluateJavascript(EARLY_INTERCEPTOR_SCRIPT, null)
+            // 第二步：注入完整嗅探脚本本体（定义 CatCatchSniffer 对象及其全部方法）
+            view.evaluateJavascript(snifferScript, null)
+            // 第三步：按当前嗅探模式调用对应的初始化入口
+            // 分模式设计的意义：不同模式下 hook 的范围与代价差异很大，
+            // 由用户按站点特性选择，避免「全开」带来的性能损耗
+            val currentMode = viewModel.state.value.sniffMode
+            val initScript = when (currentMode) {
+                com.catcatch.ui.browser.SniffMode.AUTO -> "CatCatchSniffer.init()"
+                com.catcatch.ui.browser.SniffMode.NETWORK -> "CatCatchSniffer.initNetworkOnly()"
+                com.catcatch.ui.browser.SniffMode.DOM -> "CatCatchSniffer.initDomOnly()"
+                com.catcatch.ui.browser.SniffMode.DEEP_SCAN -> "CatCatchSniffer.deepScan()"
+                com.catcatch.ui.browser.SniffMode.DISGUISE -> "CatCatchSniffer.initDisguise()"
+            }
+            android.util.Log.d("CatCatch", "injectSniffer: mode=$currentMode, script=$initScript, snifferLen=${snifferScript.length}")
+            view.evaluateJavascript(initScript, null)
+        }
+
         webViewClient = object : WebViewClient() {
             /**
              * 网络请求拦截回调（嗅探的第一主战场）
@@ -3375,9 +3490,14 @@ private fun createWebView(
                 // 通知 ViewModel：重置该标签的加载态、更新地址栏、开始记录历史
                 url?.let { viewModel.onPageStarted(it, tabId) }
 
+                // 新一轮页面加载开始：复位注入标记，让新文档能够重新走一遍注入流程
+                // 否则从上一页继承下来的 true 会让新页面跳过注入，嗅探直接失效
+                snifferInjected.set(false)
+
                 // 提前注入最小 XHR/fetch 拦截器，在页面脚本执行前 hook 网络请求
                 // 解决 HLS.js 的 M3U8 请求在 sniffer.js 完整注入前就已完成的问题
-                // 关键点：onPageStarted 时页面尚未开始执行自身脚本，此刻注入能保证 hook 一定先于页面代码生效
+                // 注意：这次注入可能落在「旧文档」的 JS 上下文里而随导航丢失，
+                // 因此 onPageCommitVisible / onPageFinished 还会在新文档中再补注一次（脚本内部幂等）
                 view.evaluateJavascript(EARLY_INTERCEPTOR_SCRIPT, null)
             }
 
@@ -3400,6 +3520,16 @@ private fun createWebView(
                 }
                 // 无论前后台都同步加载态：内容已可见就不该再显示加载遮罩
                 viewModel.onPageCommitVisible(url, tabId)
+
+                // 关键修复点：页面一旦可见，用户随时可能点击播放按钮，因此必须在「解除加载遮罩」的同一时刻
+                // 完成嗅探脚本注入。此前只在 onPageFinished 注入，页面提前可见后用户先点播放、
+                // 播放器的媒体请求先发出去，脚本后注入 —— 请求已经结束，嗅探结果自然为空。
+                // 此时 JS 上下文已确定属于新文档，注入的脚本一定生效，不存在「落在旧文档」的问题。
+                if (snifferScript.isNotEmpty()) {
+                    injectSniffer(view)
+                    // 回放早期拦截器在首帧提交前暂存的响应（例如页面内联脚本提前发起的请求）
+                    view.evaluateJavascript(EARLY_RESPONSE_FLUSH_SCRIPT, null)
+                }
             }
 
             /**
@@ -3419,64 +3549,13 @@ private fun createWebView(
                 url?.let { viewModel.onPageFinished(it, tabId) }
                 viewModel.updateNavigationState(view.canGoBack(), view.canGoForward(), tabId)
                 if (snifferScript.isNotEmpty()) {
-                    // 第一步：注入完整嗅探脚本本体（定义 CatCatchSniffer 对象及其全部方法）
-                    view.evaluateJavascript(snifferScript, null)
-                    // 第二步：按当前嗅探模式调用对应的初始化入口
-                    // 分模式设计的意义：不同模式下 hook 的范围与代价差异很大，
-                    // 由用户按站点特性选择，避免"全开"带来的性能损耗
-                    val currentMode = viewModel.state.value.sniffMode
-                    val initScript = when (currentMode) {
-                        com.catcatch.ui.browser.SniffMode.AUTO -> "CatCatchSniffer.init()"
-                        com.catcatch.ui.browser.SniffMode.NETWORK -> "CatCatchSniffer.initNetworkOnly()"
-                        com.catcatch.ui.browser.SniffMode.DOM -> "CatCatchSniffer.initDomOnly()"
-                        com.catcatch.ui.browser.SniffMode.DEEP_SCAN -> "CatCatchSniffer.deepScan()"
-                        com.catcatch.ui.browser.SniffMode.DISGUISE -> "CatCatchSniffer.initDisguise()"
-                    }
-                    android.util.Log.d("CatCatch", "onPageFinished: mode=$currentMode, script=$initScript, snifferLen=${snifferScript.length}")
-                    view.evaluateJavascript(initScript, null)
-
-                    // 处理早期拦截器捕获的 URL（在 sniffer.js 注入前就已经被 XHR/fetch 拦截到的请求）
-                    // 这是"时序补救"环节：早期拦截器只负责把响应暂存到 window._catcatchEarlyResponses，
-                    // 真正的过滤与上报统一放在这里，好处是过滤规则只需维护一份（避免两处规则不一致）
-                    view.evaluateJavascript("""
-                        (function() {
-                            var early = window._catcatchEarlyResponses || [];
-                            if (early.length > 0) {
-                                console.log('[CatCatch] 早期拦截器发现 ' + early.length + ' 个响应');
-                                // 广告关键词（与 SiteConfigs.AD_KEYWORDS / sniffer.js AD_KEYWORDS 一致）
-                                var adKeywords = ['/ad/', '/ads/', '/adv/', 'advertisement', 'silent-basis', 'ad-manager', 'ad-tag', 'adserver', 'banner', 'popup', 'sponsor'];
-                                function isAdUrl(u) { var l = u.toLowerCase(); return adKeywords.some(function(k) { return l.includes(k); }); }
-                                // 完整过滤规则：媒体扩展名 + Content-Type + 伪装模式
-                                var mediaExts = /\.(?:m3u8|mpd|mp4|flv|webm)(\?|$)/i;
-                                // 伪装模式：仅匹配 manifest 伪装（index.jpg/index.ts 等）
-                                var disguiseExts = /index\.(jpg|jpeg|png|gif|bmp|ts|html)(\?|$)/i;
-                                early.forEach(function(item) {
-                                    var u = item.url || '';
-                                    var ct = item.ct || '';
-                                    // 跳过 blob:、data: 和广告 URL
-                                    // blob:/data: 是页面内部生成的临时资源，没有可下载的远程地址
-                                    if (!u || u.startsWith('blob:') || u.startsWith('data:') || isAdUrl(u)) return;
-                                    var isMedia = mediaExts.test(u);
-                                    // Content-Type 判定是扩展名判定之外的重要补充：
-                                    // 很多站点用无扩展名的接口路径返回 M3U8，此时只能靠响应头识别
-                                    var isM3u8CT = ct.includes('mpegurl') || ct.includes('x-mpegURL');
-                                    var isDashCT = ct.includes('dash+xml');
-                                    var isVideoCT = ct.includes('video/mp4');
-                                    var isDisguise = disguiseExts.test(u);
-                                    if (isMedia || isM3u8CT || isDashCT || isVideoCT || isDisguise) {
-                                        console.log('[CatCatch] 早期发现媒体: ' + u.substring(0, 100) + ' ct=' + ct);
-                                        try {
-                                            // 携带 origin/referer 上报：下载阶段需要这些头才能通过防盗链校验
-                                            var headers = JSON.stringify({origin: window.location.origin, referer: window.location.href});
-                                            window.Android.onM3u8Found(u, headers);
-                                        } catch(e) {}
-                                    }
-                                });
-                                // 清空缓存：避免重复上报，也防止数组无限增长占用内存
-                                window._catcatchEarlyResponses = [];
-                            }
-                        })();
-                    """.trimIndent(), null)
+                    // 兜底注入：部分页面/机型可能不回调 onPageCommitVisible，
+                    // 这里保证「无论如何最终一定完成注入」；若已在 commitVisible 阶段注入过，
+                    // injectSniffer 内部会通过 CAS 标记直接跳过，不会重复执行脚本
+                    injectSniffer(view)
+                    // 再次回放早期拦截器暂存的响应：覆盖「commitVisible 之后、onPageFinished 之前」新产生的记录
+                    // 早期拦截器只负责暂存，真正的过滤与上报统一由这份脚本完成（规则只需维护一份）
+                    view.evaluateJavascript(EARLY_RESPONSE_FLUSH_SCRIPT, null)
                 } else {
                     // 脚本为空属于异常配置，打警告日志便于定位"为什么嗅探完全没反应"
                     android.util.Log.w("CatCatch", "onPageFinished: snifferScript为空! mode=${viewModel.state.value.sniffMode}")
