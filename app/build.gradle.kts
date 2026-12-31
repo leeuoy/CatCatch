@@ -134,6 +134,9 @@ dependencies {
     // ---------- 图片加载 ----------
     implementation("io.coil-kt:coil-compose:2.6.0")  // Coil：异步加载书签图标与缩略图，自带内存/磁盘两级缓存
 
+    // ---------- 下拉刷新 ----------
+    implementation(libs.swiperefreshlayout)          // SwipeRefreshLayout：包裹 WebView 实现下拉刷新手势与刷新指示器
+
     // ---------- 音视频处理 ----------
     implementation(files("libs/ffmpeg-kit-full-6.0-2.LTS.aar"))   // FFmpeg-kit 本地 AAR：内含预编译 native 库，负责 TS 转 MP4 与裁剪
     implementation("com.arthenica:smart-exception-java:0.2.1")    // FFmpeg-kit 依赖的异常封装库：未随 AAR 打包，需显式声明

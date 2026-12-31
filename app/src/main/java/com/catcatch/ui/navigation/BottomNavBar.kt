@@ -1,5 +1,7 @@
 package com.catcatch.ui.navigation
 
+// height：固定高度修饰符（用于压缩底部栏高度）
+import androidx.compose.foundation.layout.height
 // Badge：数字徽标（用于显示进行中的任务数）
 import androidx.compose.material3.Badge
 // BadgedBox：为图标叠加徽标的容器
@@ -14,6 +16,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
 // Composable：标记可组合函数
 import androidx.compose.runtime.Composable
+// Modifier：布局修饰（用于压缩底部栏高度）
+import androidx.compose.ui.Modifier
+// dp：尺寸单位（底部栏高度）
+import androidx.compose.ui.unit.dp
 // hierarchy：目标页面的层级链路扩展属性，用于嵌套图场景下的选中判断
 import androidx.navigation.NavDestination.Companion.hierarchy
 // NavHostController：导航控制器，负责路由切换
@@ -41,7 +47,12 @@ import com.catcatch.ui.navigation.Screen
  *    否则按返回键需要连按多次才能退出，属于典型的导航体验缺陷；
  * 3. 徽标只在"下载"Tab 且存在进行中任务时显示：
  *    徽标的意义是"提醒有事情正在发生"，其他 Tab 没有这类持续状态，
- *    无条件显示会稀释徽标的提示价值。
+ *    无条件显示会稀释徽标的提示价值；
+ * 4. 导航项只显示图标、不显示文字标签：
+ *    图标本身已有明确语义（主页/下载/浏览器），再配一行文字会让底部栏
+ *    占用约 80dp 的垂直空间，挤压网页与列表的可视区域；
+ *    因此移除 label 并把 NavigationBar 高度压到 56dp，
+ *    同时保留 contentDescription 供无障碍读屏朗读页面名称。
  *
  * @param navController 导航控制器
  * @param tabs 一级导航项列表（由 MainScreen 统一提供，保证底部栏与侧边栏一致）
@@ -57,7 +68,9 @@ fun BottomNavBar(
     val navBackStackEntry = navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry.value?.destination
 
-    NavigationBar {
+    // 高度压缩到 56dp：仅图标时 Material3 默认的 80dp 会留下大片空白，
+    // 56dp 正好容纳 32dp 选中指示器与 24dp 图标并保留适度上下留白
+    NavigationBar(modifier = Modifier.height(56.dp)) {
         tabs.forEach { screen ->
             // 用层级链路判断选中：只要当前页面的父链中包含该 Tab 的路由即视为选中
             val selected = currentDestination?.hierarchy?.any { it.route == screen.route } == true
@@ -82,7 +95,9 @@ fun BottomNavBar(
                         Icon(screen.icon, contentDescription = screen.title)
                     }
                 },
-                label = { Text(screen.title) },
+                // 不传 label：隐藏文字标签以节省垂直空间，
+                // 图标语义已足够明确，文字仍通过图标的 contentDescription 保留给无障碍服务
+                label = null,
                 selected = selected,
                 onClick = {
                     navController.navigate(screen.route) {

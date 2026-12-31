@@ -124,6 +124,7 @@ import androidx.compose.ui.Modifier                                // 修饰符
 import androidx.compose.ui.draw.clip                               // 裁剪形状
 import androidx.compose.ui.graphics.Color                           // 颜色
 import androidx.compose.ui.graphics.SolidColor                     // 纯色（输入框光标颜色）
+import androidx.compose.ui.graphics.toArgb                         // 把 Compose Color 转成 Android 原生 ARGB 整数（下拉刷新指示器取色用）
 import androidx.compose.ui.platform.LocalContext                   // 获取当前 Context
 import androidx.compose.ui.platform.LocalFocusManager              // 焦点管理（加载时收起键盘）
 import androidx.compose.ui.text.TextStyle                          // 文本样式
@@ -133,6 +134,9 @@ import androidx.compose.ui.text.style.TextOverflow                 // 文本溢�
 import androidx.compose.ui.unit.dp                                 // dp 单位
 import androidx.compose.ui.unit.sp                                 // sp 单位
 import androidx.compose.ui.viewinterop.AndroidView                 // 在 Compose 中嵌入原生 View（WebView、全屏视频容器）
+
+// ==================== 下拉刷新容器 ====================
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout      // 原生下拉刷新容器（包裹 WebView 提供刷新手势与指示器）
 
 // ==================== 依赖注入与项目内部类型 ====================
 import androidx.hilt.navigation.compose.hiltViewModel               // 通过 Hilt 注入 ViewModel
@@ -3010,24 +3014,85 @@ private fun CatCatchWebView(
     // 用普通引用容器可以只做「记忆」而不参与快照系统。
     val lastAppliedKey = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
 
+    // 承载所有 WebView 的帧布局引用：
+    // 不能在 update 里用 swipeRefresh.getChildAt(0) 取容器 —— SwipeRefreshLayout 构造时
+    // 会先把内部的刷新指示器（mCircleView，CircleImageView）作为第 0 个子 View 加进去，
+    // 我们 addView(frame) 之后 frame 实际是第 1 个子 View，取 0 会拿到指示器并转换失败，
+    // 导致 update 直接提前返回、WebView 永远不会被创建（表现为页面空白但下拉能触发刷新）。
+    // 因此在 factory 中创建 frame 时就把引用存入这个 holder，update 直接取用。
+    val webViewContainer = remember { java.util.concurrent.atomic.AtomicReference<android.widget.FrameLayout?>(null) }
+
+    // 下拉刷新指示器的配色：直接取当前 Material 主题色，
+    // 避免写死颜色导致深色模式/动态取色下指示器与界面风格割裂
+    val refreshIndicatorColor = MaterialTheme.colorScheme.primary.toArgb()
+    val refreshBackgroundColor = MaterialTheme.colorScheme.surface.toArgb()
+
     // 容器 + 子视图管理
     AndroidView(
-        // factory 创建一个纯容器：所有 WebView 都在 update 中按需挂载
+        // factory 创建下拉刷新容器：SwipeRefreshLayout 作为最外层，
+        // 内部再放一个 FrameLayout 承载所有标签的 WebView。
+        // 为什么不直接在 Compose 侧做下拉手势：WebView 是原生 View，
+        // 会优先消费触摸事件，Compose 的 pointerInput 很难稳定拦截；
+        // SwipeRefreshLayout 原生支持"子视图无法继续向上滚动时才拦截下拉"的判定，
+        // 且自带指示器与回弹动画，是 WebView 下拉刷新的标准做法。
         factory = { ctx ->
-            android.widget.FrameLayout(ctx).apply {
+            // 承载 WebView 的帧布局：所有标签实例都挂在这里，通过 visibility 切换
+            val frame = android.widget.FrameLayout(ctx).apply {
                 layoutParams = android.widget.FrameLayout.LayoutParams(
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT
                 )
             }
+            // 记录容器引用，供 update 块直接使用（规避 SwipeRefreshLayout 子 View 顺序陷阱）
+            webViewContainer.set(frame)
+            SwipeRefreshLayout(ctx).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                // 指示器配色跟随主题
+                setColorSchemeColors(refreshIndicatorColor)
+                setProgressBackgroundColorSchemeColor(refreshBackgroundColor)
+                // 下拉到阈值松手时触发：交给 ViewModel 统一下发 reload 指令，
+                // 这样刷新按钮与下拉刷新共用同一条加载态/看门狗链路
+                setOnRefreshListener {
+                    viewModel.reloadCurrentPage()
+                }
+                // 关键判定：WebView 已经向下滚动过时不允许触发下拉刷新，
+                // 否则用户只是想往回滚页面却会被误判成刷新。
+                // 默认实现依赖 View.canScrollVertically，对 WebView 并不可靠
+                // （WebView 的滚动偏移不一定会反映到父容器的滚动计算上），
+                // 因此显式检查活跃 WebView 的 scrollY 与 canScrollVertically。
+                setOnChildScrollUpCallback { _, _ ->
+                    // 注意：factory 只会执行一次，这里不能捕获组合期的 activeTabId（会一直停留在首个标签），
+                    // 必须实时从 ViewModel 状态读取当前活跃标签
+                    val activeWebView = webViews[viewModel.state.value.activeTabId]
+                    activeWebView != null &&
+                        (activeWebView.scrollY > 0 || activeWebView.canScrollVertically(-1))
+                }
+                addView(frame)
+            }
         },
         modifier = Modifier.fillMaxSize(),
-        update = { container ->
+        update = { swipeRefresh ->
+            // 直接从 holder 取出承载 WebView 的帧布局（不能用 getChildAt(0)：
+            // SwipeRefreshLayout 的第 0 个子 View 是内部刷新指示器，不是我们的容器）
+            val container = webViewContainer.get() ?: return@AndroidView
             val tabIds = tabs.map { it.id }.toSet()
 
             // 结构签名：标签 ID + 是否已导航 + 活跃标签 + 活跃标签加载态
             // 这四项决定了 WebView 的增删、可见性与层级顺序，其余状态变化不影响容器结构
             val activeTab = tabs.find { it.id == activeTabId }
+
+            // 下拉刷新指示器与加载态保持同步：
+            // 加载开始（含下拉触发）→ 转圈；加载结束（首帧可见/失败/超时）→ 收起。
+            // 必须放在结构签名提前返回之前，否则加载态变化但结构未变时会漏掉同步，
+            // 指示器就会一直转下去。
+            val isLoadingActive = activeTab?.isLoading == true
+            if (swipeRefresh.isRefreshing != isLoadingActive) {
+                swipeRefresh.isRefreshing = isLoadingActive
+            }
+
             val structureKey = buildString {
                 tabs.forEach { append(it.id).append(':').append(it.url.isNotEmpty()).append(';') }
                 append('|').append(activeTabId)
