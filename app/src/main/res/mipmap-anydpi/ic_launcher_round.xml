@@ -7,10 +7,10 @@
   由于自适应图标本身已由系统按形状裁剪，两套文件保持同一图层配置即可保证视觉一致。
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 背景层：与方形版本共用同一张背景，避免两种图标出现色差 -->
+    <!-- 背景层：与方形版本共用同一张渐变背景，避免两种图标出现色差 -->
     <background android:drawable="@drawable/ic_launcher_background" />
-    <!-- 前景层：图标主体图形，同样共用，保证轮廓一致 -->
+    <!-- 前景层：与方形版本共用同一份矢量图形，保证轮廓一致 -->
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <!-- 单色层（Android 13+ 主题图标）：复用前景层，随主题色重新着色 -->
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- 单色层（Android 13+ 主题图标）：复用独立单色轮廓，随主题色重新着色 -->
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

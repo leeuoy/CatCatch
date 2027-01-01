@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.IBinder
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
+import com.catcatch.R
 import com.catcatch.data.repository.DownloadRepository
 import com.catcatch.data.repository.SettingsRepository
 import com.catcatch.domain.model.Segment
@@ -389,7 +390,8 @@ class DownloadService : Service() {
             transcodeCount > 0 -> "正在转码 $transcodeCount 个任务"
             else -> "准备下载..."
         }
-        showNotification("猫抓助手", message)
+        // 通知标题统一取应用名资源，避免改名后各处硬编码文案不同步
+        showNotification(getString(R.string.app_name), message)
     }
 
     /**
@@ -1693,6 +1695,7 @@ class DownloadService : Service() {
      * @return 初始状态的前台通知
      */
     private fun createForegroundNotification() = NotificationUtil.createForegroundNotification(
-        this, "猫抓助手", "准备下载..."
+        // 标题使用应用名资源，与桌面名称、其他通知保持一致
+        this, getString(R.string.app_name), "准备下载..."
     )
 }

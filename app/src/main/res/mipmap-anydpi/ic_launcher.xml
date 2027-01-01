@@ -5,16 +5,18 @@
   自适应图标由系统把"背景层"与"前景层"按不同启动器的形状（圆形、方形、圆角矩形、水滴等）
   自动裁剪合成，因此这里只提供图层，不提供具体形状。
   各层要求：108dp 画布，其中中心 72dp 为安全区——超出安全区的内容可能被不同形状裁掉。
+  本项目 minSdk=26，系统必然支持自适应图标，因此不再保留各密度位图兜底，
+  全部图层统一为矢量，任何屏幕密度下都清晰且不会出现旧版位图与新版矢量不一致的问题。
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 背景层：纯色或简单纹理，决定图标的整体底色 -->
+    <!-- 背景层：深蓝渐变底色，与主题主色保持同一套品牌视觉 -->
     <background android:drawable="@drawable/ic_launcher_background" />
-    <!-- 前景层：图标主体图形，必须把关键内容放在中心安全区内 -->
+    <!-- 前景层：白色猫头 + 播放镂空，关键图形全部位于中心安全区内 -->
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
     <!--
       单色层（Android 13+ 主题图标）：系统会取该图层的 alpha 通道重新着色，
       使图标能跟随用户选择的主题色（Material You）。
-      这里复用前景图，保证单色模式下图形轮廓与彩色模式一致。
+      这里使用独立的纯轮廓文件，避免彩色细节在单色模式下退化成杂乱色块。
     -->
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

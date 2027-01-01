@@ -2,18 +2,56 @@
 <!--
   启动图标背景层（矢量图）
   =========================
-  使用矢量而非位图的原因：任意密度屏幕都能无损缩放，且体积远小于多套 PNG。
-  width/height：声明图标的默认显示尺寸（108dp 是自适应图标的标准画布尺寸）；
-  viewportWidth/viewportHeight：矢量绘制的逻辑坐标系，与显示尺寸解耦，
-  这样 pathData 里的坐标可以直接按 0~108 的范围书写，不受设备像素密度影响。
+  优化说明：
+  1. 由纯白底色改为「深蓝渐变」底色，与 Compose 主题主色 #005A9E、深色背景 #0B1120 同调，
+     让桌面图标与应用内部界面形成统一的品牌视觉；
+  2. 渐变方向为左上 → 右下：左上偏亮蓝（光源方向），右下收暗到午夜蓝，
+     形成轻微的体积感，避免纯色图标的扁平呆板；
+  3. 叠加一层左上角径向高光（白色 20% → 全透明），模拟柔和的顶部受光，
+     让底色在深色模式下也不至于糊成一团；
+  4. 全程使用矢量 + 渐变，不依赖任何位图，任意分辨率下都无锯齿且体积更小。
+  画布规格：108dp 标准自适应图标画布，pathData 坐标按 0~108 书写。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 背景矩形：从 (0,0) 到 (108,108) 的整块填充，纯白色作为底色 -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- 底层：铺满整块画布的线性渐变，作为图标主底色 -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <!-- 通过 aapt:attr 内联声明渐变填充，避免额外 drawable 文件 -->
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <!-- 左上起点：品牌亮蓝，作为视觉光源 -->
+                <item android:color="#FF1E6FD9" android:offset="0" />
+                <!-- 中部：过渡到主题主色附近，保持蓝色语义统一 -->
+                <item android:color="#FF0B3D91" android:offset="0.55" />
+                <!-- 右下终点：午夜蓝，与深色主题背景色衔接 -->
+                <item android:color="#FF0B1120" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 上层：左上角径向高光，增加柔和的受光层次 -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="38"
+                android:centerY="30"
+                android:gradientRadius="76">
+                <!-- 高光中心：半透明白，仅提亮不改变主色相 -->
+                <item android:color="#33FFFFFF" android:offset="0" />
+                <!-- 高光边缘：完全透明，平滑过渡到无高光区域 -->
+                <item android:color="#00FFFFFF" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
